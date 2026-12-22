@@ -1,5 +1,11 @@
 /target
-/node_modules
+node_modules/
+/apps/desktop/dist/
+/apps/desktop/src-tauri/gen/
 *.pem
 *.key
 .DS_Store
+
+# local Claude Code settings
+/.claude/
+/smoke/

@@ -1,0 +1,158 @@
+import { expect, test } from "vitest";
+import type { Changes, Summary } from "./api";
+import { compile, EMPTY_QUERY, pathOf, type Query } from "./filter";
+import { duration, hexLine, isText, prettyJson, size } from "./format";
+import { Traffic } from "./traffic";
+
+const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
+  id,
+  kind: "http",
+  method: "GET",
+  url: `https://api.example.com/items/${id}`,
+  host: "api.example.com",
+  app: "chrome",
+  status: 200,
+  mime: "application/json",
+  requestSize: 0,
+  responseSize: id,
+  messages: 0,
+  started: 0,
+  duration: 1,
+  error: null,
+  ...change,
+});
+
+const changes = (flows: Summary[], change: Partial<Changes> = {}): Changes => ({
+  revision: 1,
+  generation: 0,
+  oldest: 1,
+  flows,
+  more: false,
+  ...change,
+});
+
+const passes = (query: Partial<Query>, change: Partial<Summary> = {}) =>
+  compile({ ...EMPTY_QUERY, ...query })(flow(1, change));
+
+test.each<[string, Partial<Summary>, boolean]>([
+  ["", {}, true],
+  ["items", {}, true],
+  ["ITEMS chrome", {}, true],
+  ["items firefox", {}, false],
+  ["-items", {}, false],
+  ["-firefox", {}, true],
+  ["-", {}, true],
+  ["status:200", {}, true],
+  ["status:2xx", {}, true],
+  ["status:4xx", { status: 404 }, true],
+  ["status:4xx", { status: null }, false],
+  ["-status:2xx", {}, false],
+  ["status:", {}, true],
+  ["method:get", {}, true],
+  ["method:ge", {}, false],
+  ["host:items", {}, false],
+  ["path:items", {}, true],
+  ["path:example", {}, false],
+  ["app:unknown", { app: null }, true],
+  ["type:json", {}, true],
+  ["https://api.example.com/items", {}, true],
+])("filter %j", (text, change, expected) => {
+  expect(passes({ text }, change)).toBe(expected);
+});
+
+test("categories", () => {
+  expect(passes({ category: "api" })).toBe(true);
+  expect(passes({ category: "api" }, { mime: "image/svg+xml" })).toBe(false);
+  expect(passes({ category: "media" }, { mime: "image/svg+xml" })).toBe(true);
+  expect(passes({ category: "failed" })).toBe(false);
+  expect(passes({ category: "failed" }, { status: 500 })).toBe(true);
+  expect(passes({ category: "failed" }, { error: "refused" })).toBe(true);
+});
+
+test("paths", () => {
+  const path = (url: string) => pathOf(flow(1, { url }));
+  expect(path("https://a.b/c?d=e://f")).toBe("/c?d=e://f");
+  expect(path("https://a.b")).toBe("/");
+  expect(path("a.b:443")).toBe("");
+});
+
+test("traffic follows additions, updates, removals and clearing", () => {
+  const traffic = new Traffic();
+  const ids = () => {
+    traffic.setQuery(traffic.getView().query);
+    return traffic.getView().rows.map((row) => row.id);
+  };
+  // 1 changed after 3 arrived.
+  traffic.apply(changes([flow(2), flow(3), flow(1)]));
+  expect(ids()).toEqual([1, 2, 3]);
+  traffic.apply(changes([flow(2, { status: 500 })]));
+  expect(ids()).toEqual([1, 2, 3]);
+  expect(traffic.get(2)?.status).toBe(500);
+  traffic.apply(changes([flow(4)], { oldest: 3 }));
+  expect(ids()).toEqual([3, 4]);
+  expect(traffic.get(4)?.id).toBe(4);
+  expect(traffic.get(1)).toBeUndefined();
+  traffic.apply(changes([flow(5)], { generation: 1, oldest: 5 }));
+  expect(ids()).toEqual([5]);
+  traffic.apply(changes([], { generation: 2, oldest: 6 }));
+  expect(ids()).toEqual([]);
+});
+
+test("sorting and groups", () => {
+  const traffic = new Traffic();
+  traffic.apply(changes([flow(1, { responseSize: 5 }), flow(2, { app: null }), flow(3)]));
+  traffic.setSort({ key: "size", descending: true });
+  expect(traffic.getView().rows.map((row) => row.id)).toEqual([1, 3, 2]);
+  expect(traffic.getView().apps).toEqual([
+    { name: "Unknown app", count: 1 },
+    { name: "chrome", count: 2 },
+  ]);
+});
+
+test("a hundred thousand rows are filtered fast", () => {
+  const traffic = new Traffic();
+  traffic.apply(changes(Array.from({ length: 100_000 }, (_, i) => flow(i + 1))));
+  traffic.setQuery({ ...EMPTY_QUERY, text: "warm-up" });
+  const start = performance.now();
+  traffic.setQuery({ ...EMPTY_QUERY, text: "items/99 status:2xx" });
+  const took = performance.now() - start;
+  expect(traffic.getView().rows.length).toBe(1111);
+  // Generous for slow CI machines. Usually it takes about a tenth.
+  expect(took).toBeLessThan(400);
+});
+
+test("JSON is indented without changing its content", () => {
+  expect(prettyJson('{"a":[1,{"b":"x, {y}: \\" z"}],"c":{},"d":[]}')).toBe(
+    '{\n  "a": [\n    1,\n    {\n      "b": "x, {y}: \\" z"\n    }\n  ],\n  "c": {},\n  "d": []\n}',
+  );
+  const exact = '{"id":12345678901234567890,"id":1.10}';
+  expect(prettyJson(exact)?.replace(/\s/g, "")).toBe(exact);
+  expect(prettyJson(" 1 ")).toBe("1");
+  const nested = JSON.stringify({ a: [[1, 2], [{}, null, true]], "": "\n\\" });
+  expect(prettyJson(nested)).toBe(JSON.stringify(JSON.parse(nested), null, 2));
+});
+
+test.each(["", "{", '{"a"}x', "[1 2]", "{]", "hello", '{"a":}', "[1,]", "[,1]", '"open', "a:1", "1,2"])(
+  "%j is not JSON",
+  (text) => expect(prettyJson(text)).toBeNull(),
+);
+
+test("numbers for people", () => {
+  expect([0, 999, 1000, 9_960, 999_499, 999_500, 5e9].map(size)).toEqual([
+    "0 B", "999 B", "1.0 kB", "10 kB", "999 kB", "1.0 MB", "5.0 GB",
+  ]);
+  expect([0.2, 12.4, 999.6, 61_000].map(duration)).toEqual(["<1 ms", "12 ms", "1.0 s", "1 min 1 s"]);
+});
+
+test("text and binary content", () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  expect(isText(encode("привіт\n"))).toBe(true);
+  // A character lies across the end of the sample.
+  expect(isText(encode(`x${"і".repeat(5000)}`))).toBe(true);
+  expect(isText(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1]))).toBe(false);
+  expect(hexLine(encode("Hello, World! 123"), 1)).toEqual({
+    offset: "00000010",
+    hex: `33${" ".repeat(46)}`,
+    text: "3",
+  });
+});

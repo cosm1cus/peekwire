@@ -1,0 +1,183 @@
+import { css } from "@codemirror/lang-css";
+import { html } from "@codemirror/lang-html";
+import { javascript } from "@codemirror/lang-javascript";
+import { json } from "@codemirror/lang-json";
+import { xml } from "@codemirror/lang-xml";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { search, searchKeymap } from "@codemirror/search";
+import { EditorState, type Extension } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Backend, BodyContent, BodyInfo } from "./api";
+import { hexLine, isText, prettyJson, size } from "./format";
+import { useRows } from "./useRows";
+
+const FIRST_LOOK = 2_000_000;
+const EVERYTHING = 64 * 1024 * 1024;
+
+type Mode = "pretty" | "text" | "hex" | "image";
+
+interface Props {
+  backend: Backend;
+  id: number;
+  request: boolean;
+  info: BodyInfo;
+  mime: string;
+}
+
+export function BodyView({ backend, id, request, info, mime }: Props) {
+  const [limit, setLimit] = useState(FIRST_LOOK);
+  const [content, setContent] = useState<BodyContent | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    backend
+      .body(id, request, limit)
+      .then((body) => current && setContent(body))
+      .catch((e) => current && setError(String(e)));
+    return () => {
+      current = false;
+    };
+  }, [backend, id, request, limit, info.kept]);
+
+  if (error) return <p className="empty">{error}</p>;
+  if (info.evicted) {
+    return <p className="empty">This content ({size(info.size)}) was removed to free memory.</p>;
+  }
+  if (!content) return <div className="body" />;
+  const notes = [
+    info.kept < info.size && `Only the first ${size(info.kept)} were kept.`,
+    info.state === "broken" && "The transfer broke off.",
+    content.note === "damaged" && "The compressed content is damaged. This is what could be read.",
+    content.note === "encoded" && "Shown as sent, because its encoding is unknown.",
+  ].filter(Boolean);
+  return (
+    <div className="body">
+      {notes.length > 0 && <p className="body-note">{notes.join(" ")}</p>}
+      {content.note === "cut" && (
+        <p className="body-note">
+          The first {size(limit)}.{" "}
+          <button onClick={() => setLimit(EVERYTHING)}>Load all</button>
+        </p>
+      )}
+      <ContentView data={content.data} mime={mime} />
+    </div>
+  );
+}
+
+export function ContentView({ data, mime }: { data: Uint8Array; mime: string }) {
+  const text = useMemo(() => (isText(data) ? new TextDecoder().decode(data) : null), [data]);
+  const pretty = useMemo(
+    // Servers often send JSON under another type.
+    () => (text !== null && /^\s*[[{]/.test(text) ? prettyJson(text) : null),
+    [text],
+  );
+  const modes: Mode[] = [];
+  if (mime.startsWith("image/")) modes.push("image");
+  if (pretty !== null) modes.push("pretty");
+  if (text !== null) modes.push("text");
+  modes.push("hex");
+  const [chosen, setChosen] = useState<Mode | null>(null);
+  const mode = chosen && modes.includes(chosen) ? chosen : modes[0]!;
+  return (
+    <>
+      <div className="modes" role="group" aria-label="Show as">
+        {modes.map((name) => (
+          <button key={name} aria-pressed={name === mode} onClick={() => setChosen(name)}>
+            {name === "pretty" ? "JSON" : name[0]!.toUpperCase() + name.slice(1)}
+          </button>
+        ))}
+      </div>
+      {mode === "image" && <Picture data={data} mime={mime} />}
+      {mode === "hex" && <Hex data={data} />}
+      {mode === "pretty" && <Code text={pretty ?? ""} mime="application/json" />}
+      {mode === "text" && <Code text={text ?? ""} mime={mime} />}
+    </>
+  );
+}
+
+function Picture({ data, mime }: { data: Uint8Array; mime: string }) {
+  const [url, setUrl] = useState<string>();
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([data.slice()], { type: mime }));
+    setUrl(url);
+    setBroken(false);
+    return () => URL.revokeObjectURL(url);
+  }, [data, mime]);
+  if (broken) return <p className="empty">This image cannot be shown.</p>;
+  return (
+    <div className="picture">
+      {url && <img src={url} alt="Content of the response" onError={() => setBroken(true)} />}
+    </div>
+  );
+}
+
+const HEX_HEIGHT = 18;
+
+function Hex({ data }: { data: Uint8Array }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const { indexes, total } = useRows(scroller, Math.ceil(data.length / 16), HEX_HEIGHT);
+  return (
+    <div className="hex" ref={scroller} tabIndex={0}>
+      <div style={{ height: total, position: "relative" }}>
+        {indexes.map((index) => {
+          const line = hexLine(data, index);
+          return (
+            <pre key={index} style={{ transform: `translateY(${index * HEX_HEIGHT}px)` }}>
+              <i>{line.offset}</i> {line.hex}  <b>{line.text}</b>
+            </pre>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const highlight = HighlightStyle.define([
+  { tag: [tags.propertyName, tags.attributeName], color: "var(--code-name)" },
+  { tag: [tags.string, tags.attributeValue], color: "var(--code-string)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--code-number)" },
+  { tag: [tags.keyword, tags.tagName], color: "var(--code-keyword)" },
+  { tag: tags.comment, color: "var(--muted)" },
+]);
+
+const LANGUAGES: [RegExp, () => Extension][] = [
+  [/json/, json],
+  [/javascript|ecmascript/, () => javascript()],
+  [/css/, css],
+  [/html/, () => html()],
+  [/xml/, () => xml()],
+];
+
+/** Highlighting a longer text would take too long. */
+const MAX_HIGHLIGHTED = 1_000_000;
+
+function Code({ text, mime }: { text: string; mime: string }) {
+  const parent = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!parent.current) return;
+    const language = LANGUAGES.find(([type]) => type.test(mime))?.[1];
+    const view = new EditorView({
+      parent: parent.current,
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          EditorState.readOnly.of(true),
+          EditorView.contentAttributes.of({ "aria-label": "Content", tabindex: "0" }),
+          EditorView.editable.of(false),
+          EditorView.lineWrapping,
+          lineNumbers(),
+          search({ top: true }),
+          keymap.of(searchKeymap),
+          syntaxHighlighting(highlight),
+          language && text.length <= MAX_HIGHLIGHTED ? language() : [],
+        ],
+      }),
+    });
+    return () => view.destroy();
+  }, [text, mime]);
+  return <div className="code" ref={parent} />;
+}

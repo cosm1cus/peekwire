@@ -1,0 +1,31 @@
+[package]
+name = "peekwire-desktop"
+description = "Free HTTP(S) debugger for you and your AI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "peekwire"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+peekwire-engine = { path = "../../../crates/engine" }
+peekwire-platform = { path = "../../../crates/platform" }
+peekwire-store = { path = "../../../crates/store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

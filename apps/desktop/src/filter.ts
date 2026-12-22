@@ -1,0 +1,103 @@
+import type { Summary } from "./api";
+
+export type Category = "all" | "api" | "page" | "media" | "socket" | "failed";
+
+export interface Query {
+  text: string;
+  category: Category;
+  /** Exact, chosen in the sidebar. */
+  app: string | null;
+  host: string | null;
+}
+
+export const EMPTY_QUERY: Query = { text: "", category: "all", app: null, host: null };
+
+/** Rows without a known application are grouped under this name. */
+export const UNKNOWN_APP = "Unknown app";
+
+export const appOf = (flow: Summary) => flow.app ?? UNKNOWN_APP;
+
+export const isFailed = (flow: Summary) =>
+  flow.error !== null || (flow.status !== null && flow.status >= 400);
+
+type Test = (flow: Summary) => boolean;
+
+const CATEGORIES: Record<Category, Test> = {
+  all: () => true,
+  api: (f) =>
+    /json|xml|grpc|protobuf|event-stream|form-urlencoded/.test(f.mime ?? "") &&
+    !/svg|xhtml/.test(f.mime ?? ""),
+  page: (f) => /html|css|javascript|ecmascript|font|wasm/.test(f.mime ?? ""),
+  media: (f) => /^(image|audio|video)\//.test(f.mime ?? ""),
+  socket: (f) => f.kind === "webSocket",
+  failed: isFailed,
+};
+
+/**
+ * Terms are separated by spaces and must all apply. `-` in front excludes.
+ * `status:4xx`, `method:post`, `host:`, `path:`, `app:` and `type:` look at one
+ * column, anything else at the whole row.
+ */
+export function compile(query: Query): Test {
+  const tests: Test[] = [];
+  const category = CATEGORIES[query.category];
+  if (query.category !== "all") tests.push(category);
+  if (query.app !== null) tests.push((f) => appOf(f) === query.app);
+  if (query.host !== null) tests.push((f) => f.host === query.host);
+  for (const term of query.text.toLowerCase().split(/\s+/)) {
+    const negative = term.startsWith("-");
+    const test = compileTerm(negative ? term.slice(1) : term);
+    if (test) tests.push(negative ? (f) => !test(f) : test);
+  }
+  return (flow) => tests.every((test) => test(flow));
+}
+
+function compileTerm(term: string): Test | null {
+  const [, field, value] = /^(status|method|host|path|app|type):(.*)$/.exec(term) ?? [];
+  if (field === undefined || value === undefined) {
+    return term === "" ? null : (f) => searchText(f).includes(term);
+  }
+  // Still being typed.
+  if (value === "") return null;
+  switch (field) {
+    case "status":
+      return (f) => statusMatches(f.status, value);
+    case "method":
+      return (f) => f.method.toLowerCase() === value;
+    case "host":
+      return (f) => f.host.toLowerCase().includes(value);
+    case "path":
+      return (f) => pathOf(f).toLowerCase().includes(value);
+    case "app":
+      return (f) => appOf(f).toLowerCase().includes(value);
+    default:
+      return (f) => (f.mime ?? "").includes(value);
+  }
+}
+
+/** `404`, `4xx` or just `4`. */
+function statusMatches(status: number | null, value: string): boolean {
+  return status !== null && String(status).startsWith(value.replace(/x+$/, ""));
+}
+
+const searchTexts = new WeakMap<Summary, string>();
+
+/** Remembered, because every row is searched again at every key press. */
+function searchText(flow: Summary): string {
+  let text = searchTexts.get(flow);
+  if (text === undefined) {
+    text = [flow.method, flow.url, flow.status, flow.app, flow.mime, flow.error]
+      .join(" ")
+      .toLowerCase();
+    searchTexts.set(flow, text);
+  }
+  return text;
+}
+
+/** Everything after the host. Tunnels have only an address. */
+export function pathOf(flow: Summary): string {
+  const scheme = flow.url.indexOf("://");
+  if (scheme < 0) return "";
+  const slash = flow.url.indexOf("/", scheme + 3);
+  return slash < 0 ? "/" : flow.url.slice(slash);
+}

@@ -35,6 +35,25 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Desktop libraries
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb imagemagick
+      # The desktop crate embeds the built window, so this comes first.
+      - name: Window
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm test
+          npm run build
       - name: Format
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all --check
@@ -42,6 +61,17 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Build the app
+        run: cargo build --locked -p peekwire-desktop --features tauri/custom-protocol
+      - name: Open the app and send a request through it
+        shell: bash
+        run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window-${{ matrix.os }}
+          path: smoke/window.png
+          if-no-files-found: warn
 
   # Changes the settings of the whole computer, so it runs apart from the other tests.
   system:

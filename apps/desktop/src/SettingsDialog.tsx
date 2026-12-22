@@ -1,0 +1,102 @@
+import { useEffect, useRef, useState } from "react";
+import type { Actions } from "./App";
+import type { Backend, Status, Trust } from "./api";
+
+interface Props {
+  backend: Backend;
+  actions: Actions;
+  status: Status;
+  trust: Trust | null;
+  onClose(): void;
+}
+
+export function SettingsDialog({ backend, actions, status, trust, onClose }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [port, setPort] = useState(String(status.port));
+  const [bypass, setBypass] = useState(status.bypass.join("\n"));
+  const trusted = trust !== null && trust !== "untrusted";
+
+  useEffect(() => dialog.current?.showModal(), []);
+
+  const hosts = bypass.split(/[\s,]+/).filter(Boolean);
+  const validPort = /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+
+  const save = () =>
+    actions.run(async () => {
+      onClose();
+      if (hosts.join() !== status.bypass.join()) await backend.setBypass(hosts);
+      if (Number(port) !== status.port || !status.address) await backend.setPort(Number(port));
+    });
+
+  return (
+    <dialog ref={dialog} onClose={onClose} aria-label="Settings">
+      <form
+        method="dialog"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (validPort) void save();
+        }}
+      >
+        <h1>Settings</h1>
+        <label>
+          Port
+          <input
+            inputMode="numeric"
+            value={port}
+            aria-invalid={!validPort}
+            onChange={(event) => setPort(event.target.value)}
+          />
+        </label>
+        {!validPort && <p className="hint">Choose a number from 1 to 65535.</p>}
+        <label>
+          Hosts that are not decrypted
+          <textarea
+            rows={5}
+            spellCheck={false}
+            placeholder={"bank.example.com\n*.apple.com"}
+            value={bypass}
+            onChange={(event) => setBypass(event.target.value)}
+          />
+        </label>
+        <p className="hint">
+          One per line. Use this for apps that accept only their own certificate. It applies to new
+          connections.
+        </p>
+        <h2>Root certificate</h2>
+        <p>
+          {trusted ? "Trusted on this computer." : "Not trusted yet, so encrypted pages fail."}
+          <br />
+          <code>{status.certificatePath}</code>
+        </p>
+        {trusted ? (
+          <button
+            type="button"
+            disabled={actions.busy}
+            onClick={() => void actions.run(() => backend.removeCertificate())}
+          >
+            Remove certificate
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary"
+            disabled={actions.busy}
+            onClick={() => void actions.run(() => backend.installCertificate())}
+          >
+            Trust certificate
+          </button>
+        )}
+        <footer>
+          <small>PeekWire {status.version}</small>
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="primary" disabled={!validPort || actions.busy}>
+            Save
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  );
+}
