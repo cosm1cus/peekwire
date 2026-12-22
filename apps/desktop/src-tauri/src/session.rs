@@ -1,18 +1,41 @@
 use std::{
+    collections::VecDeque,
     env,
     error::Error,
+    fs,
+    io::Write,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
-use peekwire_engine::{CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Recorder, start};
-use peekwire_platform::{Guard, SystemProxy, load_or_create_ca, name_clients};
+use peekwire_engine::{
+    CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Recorder, Rejection, Rejections,
+    Sender, start,
+};
+use peekwire_mcp::{Access, Action, ProxyState, Server};
+use peekwire_platform::{
+    Guard, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
+    replace_token, trust,
+};
 use peekwire_store::{ClientInfo, Store};
 
-use crate::{GUARD_ARG, settings::Settings};
+use crate::{
+    GUARD_ARG,
+    settings::{AiSettings, RejectedHost, Settings},
+};
+
+/// Calls of AI clients that the window can show.
+const MAX_ACTIONS: usize = 500;
+/// Of the file with all calls. One older file is kept beside it.
+const MAX_LOG: u64 = 5 * 1024 * 1024;
+const LOG_FILE: &str = "ai-log.jsonl";
 
 /// Everything that lives as long as the window: the proxy, what it recorded,
 /// and the state of the operating system around it.
@@ -21,6 +44,11 @@ pub struct Session {
     pub ca: Arc<CertAuthority>,
     pub store: Arc<Store>,
     bypass: Arc<HostList>,
+    rejections: Arc<Rejections>,
+    /// Hosts that AI clients may see.
+    ai_hosts: Arc<HostList>,
+    ai_log: Mutex<VecDeque<Action>>,
+    trusted: AtomicBool,
     system_proxy: SystemProxy,
     inner: Mutex<Inner>,
 }
@@ -30,6 +58,7 @@ struct Inner {
     proxy: Result<ProxyHandle, String>,
     /// Started with the system proxy, and kept until the end.
     guard: Option<Guard>,
+    ai: Option<Result<Server, String>>,
 }
 
 impl Session {
@@ -43,15 +72,24 @@ impl Session {
         let settings = Settings::load(&dir);
         let bypass = Arc::new(HostList::default());
         bypass.set(settings.bypass.clone());
+        let rejections = Arc::new(Rejections::default());
+        rejections.set(settings.rejected.iter().map(Into::into).collect());
+        let ai_hosts = Arc::new(HostList::default());
+        ai_hosts.set(settings.ai.hosts.clone());
         Ok(Self {
             ca: Arc::new(load_or_create_ca(&dir)?),
             store: Arc::default(),
             bypass,
+            rejections,
+            ai_hosts,
+            ai_log: Mutex::default(),
+            trusted: AtomicBool::new(false),
             system_proxy,
             inner: Mutex::new(Inner {
                 settings,
                 proxy: Err("not started".to_owned()),
                 guard: None,
+                ai: None,
             }),
             dir,
         })
@@ -74,15 +112,32 @@ impl Session {
             .map_err(Clone::clone)
     }
 
-    pub async fn start_proxy(&self) {
+    /// Makes requests through the running proxy.
+    pub fn sender(&self) -> Result<Sender, String> {
+        self.lock()
+            .proxy
+            .as_ref()
+            .map(ProxyHandle::sender)
+            .map_err(|error| format!("the proxy is not running: {error}"))
+    }
+
+    pub async fn start_proxy(self: &Arc<Self>) {
         let port = self.lock().settings.port;
         let mut config = ProxyConfig::new(self.ca.clone());
         config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         config.bypass = self.bypass.clone();
+        config.rejections = self.rejections.clone();
 
         let (clients, new_clients) = mpsc::channel();
         let store = self.store.clone();
+        let session = Arc::downgrade(self);
         let recorder = move |event: Event| {
+            if let Event::HostRejected { .. } = event
+                && let Some(session) = session.upgrade()
+            {
+                // Forgetting it costs a few failed connections next time.
+                let _ = session.save_rejections();
+            }
             if let Event::ClientConnected {
                 client,
                 addr,
@@ -98,9 +153,11 @@ impl Session {
             .map_err(|error| error.to_string());
         if let Ok(proxy) = &proxy {
             let (addr, store) = (proxy.addr(), self.store.clone());
+            let rejections = self.rejections.clone();
             // Ends when the proxy, and with it the sender, is gone.
             thread::spawn(move || {
                 name_clients(&new_clients, addr, |client, process| {
+                    rejections.name_client(client, process.name.clone());
                     let info = ClientInfo {
                         name: process.name,
                         pid: process.pid,
@@ -114,7 +171,7 @@ impl Session {
     }
 
     /// Listen on another port. The system proxy follows.
-    pub async fn set_port(&self, port: u16) -> Result<(), String> {
+    pub async fn set_port(self: &Arc<Self>, port: u16) -> Result<(), String> {
         let system_proxy = self.is_system_proxy();
         let old = {
             let mut inner = self.lock();
@@ -138,6 +195,117 @@ impl Session {
         self.bypass.set(hosts.clone());
         self.lock().settings.bypass = hosts;
         self.save()
+    }
+
+    /// Decrypt a host for an application again after it was given up.
+    pub fn decrypt_again(&self, host: String, app: Option<String>) -> Result<(), String> {
+        self.rejections.forget(&Rejection { host, app });
+        self.save_rejections()
+    }
+
+    fn save_rejections(&self) -> Result<(), String> {
+        let rejected = self.rejections.list();
+        self.lock().settings.rejected = rejected.iter().map(Into::into).collect();
+        self.save()
+    }
+
+    /// Ask the operating system whether it trusts the certificate.
+    pub fn trust(&self) -> Result<Trust, String> {
+        let trust = trust(self.ca.cert_pem()).map_err(|e| e.to_string())?;
+        // Unless all applications should accept it, a refusal means nothing.
+        let trusted = trust == Trust::Trusted;
+        self.trusted.store(trusted, Ordering::Relaxed);
+        self.rejections.set_enabled(trusted);
+        Ok(trust)
+    }
+
+    /// Start, change or stop the server for AI clients.
+    pub async fn set_ai(self: &Arc<Self>, ai: AiSettings) -> Result<(), String> {
+        self.lock().settings.ai = ai;
+        self.save()?;
+        self.start_ai().await;
+        match &self.lock().ai {
+            Some(Err(error)) => Err(error.clone()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lock out every client that knows the current token.
+    pub async fn replace_ai_token(self: &Arc<Self>) -> Result<(), String> {
+        replace_token(&self.dir).map_err(|e| format!("cannot save a new token: {e}"))?;
+        self.start_ai().await;
+        Ok(())
+    }
+
+    /// Bring the server in line with the settings.
+    pub async fn start_ai(self: &Arc<Self>) {
+        let (settings, old) = {
+            let mut inner = self.lock();
+            (inner.settings.ai.clone(), inner.ai.take())
+        };
+        if let Some(Ok(old)) = old {
+            old.shutdown().await;
+        }
+        self.ai_hosts.set(settings.hosts);
+        if !settings.enabled {
+            return;
+        }
+        let (state, log) = (Arc::downgrade(self), Arc::downgrade(self));
+        let access = Access {
+            store: self.store.clone(),
+            hosts: self.ai_hosts.clone(),
+            state: Box::new(move || {
+                let Some(session) = state.upgrade() else {
+                    return ProxyState::default();
+                };
+                ProxyState {
+                    address: session.proxy_addr().ok().map(|addr| addr.to_string()),
+                    is_system_proxy: session.is_system_proxy(),
+                    certificate_trusted: session.trusted.load(Ordering::Relaxed),
+                }
+            }),
+            log: Box::new(move |action| {
+                if let Some(session) = log.upgrade() {
+                    session.log_ai(action);
+                }
+            }),
+        };
+        let server = match load_or_create_token(&self.dir) {
+            Ok(token) => peekwire_mcp::start(settings.port, token, Arc::new(access)).await,
+            Err(error) => Err(error),
+        };
+        let port = settings.port;
+        self.lock().ai = Some(server.map_err(|e| format!("cannot listen on port {port}: {e}")));
+    }
+
+    /// The address and token for AI clients, or why there is no server.
+    pub fn ai_server(&self) -> Option<Result<(String, String), String>> {
+        let url = self.lock().ai.as_ref().map(|server| match server {
+            Ok(server) => Ok(server.url()),
+            Err(error) => Err(error.clone()),
+        })?;
+        Some(url.and_then(|url| {
+            let token = load_or_create_token(&self.dir).map_err(|e| e.to_string())?;
+            Ok((url, token))
+        }))
+    }
+
+    fn log_ai(&self, action: Action) {
+        let mut log = self.ai_log.lock().unwrap_or_else(PoisonError::into_inner);
+        // Written while locked, so that lines do not mix.
+        if let Err(error) = append(&self.dir, &action) {
+            eprintln!("cannot write the log of AI access: {error}");
+        }
+        log.push_back(action);
+        if log.len() > MAX_ACTIONS {
+            log.pop_front();
+        }
+    }
+
+    /// What AI clients did, newest first.
+    pub fn ai_log(&self) -> Vec<Action> {
+        let log = self.ai_log.lock().unwrap_or_else(PoisonError::into_inner);
+        log.iter().rev().cloned().collect()
     }
 
     fn save(&self) -> Result<(), String> {
@@ -167,5 +335,37 @@ impl Session {
         }
         drop(inner);
         self.system_proxy.enable(addr).map_err(|e| e.to_string())
+    }
+}
+
+fn append(dir: &Path, action: &Action) -> std::io::Result<()> {
+    let path = dir.join(LOG_FILE);
+    if fs::metadata(&path).is_ok_and(|file| file.len() > MAX_LOG) {
+        fs::rename(&path, dir.join("ai-log.old.jsonl"))?;
+    }
+    let mut line = serde_json::to_vec(action)?;
+    line.push(b'\n');
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    file.write_all(&line)
+}
+
+impl From<&RejectedHost> for Rejection {
+    fn from(rejected: &RejectedHost) -> Self {
+        Self {
+            host: rejected.host.clone(),
+            app: rejected.app.clone(),
+        }
+    }
+}
+
+impl From<&Rejection> for RejectedHost {
+    fn from(rejection: &Rejection) -> Self {
+        Self {
+            host: rejection.host.clone(),
+            app: rejection.app.clone(),
+        }
     }
 }

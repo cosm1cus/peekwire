@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
 const DEFAULT_PORT: u16 = 9090;
+const DEFAULT_AI_PORT: u16 = 9091;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -12,6 +13,35 @@ pub struct Settings {
     pub port: u16,
     /// Hosts whose TLS is not intercepted.
     pub bypass: Vec<String>,
+    /// Hosts that an application does not accept our certificate for.
+    pub rejected: Vec<RejectedHost>,
+    pub ai: AiSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedHost {
+    pub host: String,
+    pub app: Option<String>,
+}
+
+/// The MCP server. Its token is kept in a file of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// The hosts that AI clients may see. None until the user chooses some.
+    pub hosts: Vec<String>,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_AI_PORT,
+            hosts: Vec::new(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -20,6 +50,8 @@ impl Default for Settings {
             format_version: 1,
             port: DEFAULT_PORT,
             bypass: Vec::new(),
+            rejected: Vec::new(),
+            ai: AiSettings::default(),
         }
     }
 }

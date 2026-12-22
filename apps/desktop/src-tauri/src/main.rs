@@ -2,6 +2,7 @@
 
 mod commands;
 mod dto;
+mod files;
 mod session;
 mod settings;
 
@@ -37,13 +38,21 @@ fn main() -> ExitCode {
             }
         }))
         .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = match env::var_os(DATA_DIR_VAR) {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
             let session = Arc::new(Session::open(dir)?);
-            tauri::async_runtime::block_on(session.start_proxy());
+            tauri::async_runtime::block_on(async {
+                session.start_proxy().await;
+                session.start_ai().await;
+            });
+            let trust = session.clone();
+            // Skipping hosts that refuse the certificate depends on this.
+            std::thread::spawn(move || trust.trust());
             app.manage(session);
             Ok(())
         })
@@ -61,6 +70,16 @@ fn main() -> ExitCode {
             commands::remove_certificate,
             commands::set_bypass,
             commands::set_port,
+            commands::decrypt_again,
+            commands::set_ai,
+            commands::replace_ai_token,
+            commands::ai_log,
+            commands::repeat,
+            commands::draft,
+            commands::send,
+            commands::copy_curl,
+            commands::save_traffic,
+            commands::open_traffic,
         ])
         .build(tauri::generate_context!());
     match app {
