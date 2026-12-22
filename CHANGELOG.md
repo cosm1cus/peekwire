@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-22)
 
 - Send a request again, edit it first, or write a new one. Copy it as a cURL command.
 - Save and open sessions and HAR files, with tokens, cookies and passwords hidden by default.

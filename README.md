@@ -51,7 +51,6 @@ Cookies, and tokens and passwords that PeekWire recognises by their names, are r
 
 ## Run it
 
-
 You need Rust 1.97 or later, Node.js 22.12 or later, CMake, a C compiler and the
 [system packages for Tauri](https://tauri.app/start/prerequisites/).
 
