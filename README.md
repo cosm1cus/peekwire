@@ -12,8 +12,8 @@
   <a href="https://ko-fi.com/cosm1cus"><img src="https://img.shields.io/badge/Ko--fi-support-7c3aed?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
-**Status: alpha.** You can watch traffic. Repeating and changing requests, saved sessions and the
-MCP server for AI clients come next. There are no installers yet.
+**Status: early.** You can watch traffic, send requests again, save it and let an AI assistant read
+it. Rules that change traffic on its way come next.
 See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian).
 
 ## What works
@@ -23,12 +23,34 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 - Shows which app sent each request, and where its time went: DNS, connect, TLS, waiting.
 - Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
 - Shows content as formatted JSON, highlighted text, an image or hex.
-- Explains failed connections, and can leave chosen hosts encrypted.
+- Sends a request again, as it was or edited, and copies it as a cURL command.
+- Saves and opens sessions and HAR files. Tokens, cookies and passwords are hidden unless you choose
+  otherwise.
+- Explains failed connections, and can leave chosen hosts encrypted. If an app keeps refusing the
+  certificate for a host, PeekWire leaves that connection alone and tells you.
+- Lets an AI assistant find requests and explain failures, over [MCP](#let-your-ai-read-the-traffic).
 
 Its certificate is made on your computer, and the key stays there. The proxy only accepts
 connections from the same computer.
 
+## Let your AI read the traffic
+
+Open **AI access**, choose the hosts it may see and turn it on. PeekWire then shows a command like
+this one for Claude Code, and settings for other assistants:
+
+```sh
+claude mcp add --transport http peekwire http://127.0.0.1:9091/mcp --header "Authorization: Bearer …"
+```
+
+Then ask: *which of my requests failed, and why?*
+
+It is off until you turn it on, needs a token and answers only on this computer. An assistant can
+read and wait for requests, but not send or change them. It sees no host that you did not choose.
+Cookies, and tokens and passwords that PeekWire recognises by their names, are replaced with
+`HIDDEN`. The window lists everything it asked for. What it reads usually goes to its provider.
+
 ## Run it
+
 
 You need Rust 1.97 or later, Node.js 22.12 or later, CMake, a C compiler and the
 [system packages for Tauri](https://tauri.app/start/prerequisites/).
