@@ -6,10 +6,12 @@ use std::{
 };
 
 use bytes::Bytes;
+use peekwire_core::{Action as RuleAction, Matcher, Rule};
 use peekwire_engine::{
-    BodyOutcome, ClientId, Direction, Event, FlowId, Header, HostList, Recorder,
+    BodyOutcome, CertAuthority, ClientId, Decision, Direction, Event, FlowId, Header, HostList,
+    ProxyConfig, ProxyHandle, Recorder, RuleBook,
 };
-use peekwire_mcp::{Access, Action, ProxyState, Server, start};
+use peekwire_mcp::{Access, Action, Approval, Approvals, ProxyState, Server, start};
 use peekwire_store::{ClientInfo, Store};
 use serde_json::{Value, json};
 use tokio::{
@@ -24,6 +26,10 @@ struct Fixture {
     server: Server,
     store: Arc<Store>,
     log: Arc<Mutex<Vec<Action>>>,
+    rules: Arc<RuleBook>,
+    approvals: Arc<Approvals>,
+    proxy: ProxyHandle,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -32,9 +38,19 @@ impl Fixture {
         let list = Arc::new(HostList::default());
         list.set(hosts.iter().map(|host| (*host).to_owned()));
         let sink = log.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ProxyConfig::new(Arc::new(CertAuthority::generate().unwrap()));
+        config.listen.set_port(0);
+        let rules = Arc::new(RuleBook::open(dir.path(), config.rules.clone()));
+        let proxy = peekwire_engine::start(config, store.clone()).await.unwrap();
+        let sender = proxy.sender();
+        let approvals = Arc::new(Approvals::default());
         let access = Access {
             store: store.clone(),
             hosts: list,
+            rules: rules.clone(),
+            sender: Box::new(move || Ok(sender.clone())),
+            approvals: approvals.clone(),
             state: Box::new(|| ProxyState {
                 address: Some("127.0.0.1:9090".into()),
                 ..ProxyState::default()
@@ -53,7 +69,44 @@ impl Fixture {
             server: start(0, TOKEN.into(), Arc::new(access)).await.unwrap(),
             store,
             log,
+            rules,
+            approvals,
+            proxy,
+            _dir: dir,
         }
+    }
+
+    /// Call a tool that needs the user, and decide.
+    async fn ask(&self, name: &str, arguments: Value, allow: bool) -> (Approval, String, bool) {
+        let decide = async {
+            loop {
+                if let Some(approval) = self.approvals.waiting().pop() {
+                    self.approvals.decide(approval.id, allow).unwrap();
+                    return approval;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let both = async { tokio::join!(self.try_tool(name, arguments), decide) };
+        let ((text, is_error), approval) = timeout(Duration::from_secs(20), both)
+            .await
+            .expect("no question");
+        (approval, text, is_error)
+    }
+
+    fn user_rule(&self, url: &str, action: RuleAction) -> u64 {
+        let rule = Rule {
+            id: 0,
+            name: "mine".into(),
+            enabled: true,
+            matcher: Matcher {
+                url: url.into(),
+                ..Matcher::default()
+            },
+            by_ai: false,
+            action,
+        };
+        self.rules.save(rule).unwrap()
     }
 
     /// Send a request with these header lines. Returns status and body.
@@ -163,25 +216,41 @@ async fn only_clients_with_the_token_get_in() {
 }
 
 #[tokio::test]
-async fn all_tools_only_read() {
+async fn tools_say_whether_they_change_something() {
     let fixture = Fixture::new(&["*"]).await;
     let list = fixture.call("tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let names = |reads: bool| -> Vec<_> {
+        let fits = |tool: &&Value| (tool["annotations"]["readOnlyHint"] == true) == reads;
+        let tools = tools.iter().filter(fits);
+        tools.map(|tool| tool["name"].as_str().unwrap()).collect()
+    };
     assert_eq!(
-        names,
+        names(true),
         [
+            "await_approval",
             "explain_failure",
             "find_requests",
             "get_request",
+            "list_rules",
+            "paused_requests",
             "read_body",
             "traffic_overview",
             "wait_for_request"
         ]
     );
+    assert_eq!(
+        names(false),
+        ["delete_rule", "resume_request", "save_rule", "send_request"]
+    );
     for tool in tools {
-        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
-        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{tool}");
+        // Some clients refuse these at the top.
+        assert!(
+            schema.get("oneOf").or(schema.get("anyOf")).is_none(),
+            "{tool}"
+        );
     }
 }
 
@@ -389,4 +458,224 @@ async fn long_bodies_are_read_in_pieces() {
         offset = part["next_offset"].clone();
     }
     assert_eq!(whole, body);
+}
+
+#[tokio::test]
+async fn rules_are_only_saved_once_the_user_agrees() {
+    let fixture = Fixture::new(&["*.shop.example"]).await;
+    let rule = json!({
+        "name": "Broken stock", "url": "api.shop.example/stock",
+        "action": {"kind": "mapLocal", "status": 500, "body": {"text": "{}"}},
+    });
+    let (approval, text, is_error) = fixture.ask("save_rule", rule.clone(), false).await;
+    assert!(is_error && text.contains("did not allow"), "{text}");
+    assert_eq!(approval.client, "test-client/1");
+    assert!(approval.title.contains("Broken stock"), "{approval:?}");
+    assert!(approval.details.contains("api.shop.example/stock"));
+    assert!(approval.details.contains("500"), "{approval:?}");
+    assert!(fixture.rules.list().rules.is_empty());
+
+    let (_, text, is_error) = fixture.ask("save_rule", rule, true).await;
+    assert!(!is_error, "{text}");
+    let saved = fixture.rules.list().rules.remove(0);
+    assert!(saved.by_ai && saved.enabled);
+
+    let change = json!({
+        "id": saved.id, "name": "Slow stock", "url": "api.shop.example/stock",
+        "action": {"kind": "throttle", "delayMs": 1000, "downloadKbps": 0, "uploadKbps": 0},
+    });
+    let (approval, ..) = fixture.ask("save_rule", change, true).await;
+    assert!(approval.details.contains("It replaces"), "{approval:?}");
+    let list = fixture.tool("list_rules", json!({})).await;
+    assert_eq!(list["rules"][0]["name"], "Slow stock");
+    assert_eq!(list["rules"][0]["delayMs"], 1000);
+    fixture
+        .ask("delete_rule", json!({"id": saved.id}), true)
+        .await;
+    assert!(fixture.rules.list().rules.is_empty());
+}
+
+#[tokio::test]
+async fn rules_stay_within_what_the_user_allowed() {
+    let fixture = Fixture::new(&["*.shop.example"]).await;
+    let block = json!({"kind": "block"});
+    let map = |to: &str| json!({"kind": "mapRemote", "to": to});
+    let file = json!({"kind": "mapLocal", "status": 200, "body": {"file": "C:/secret.txt"}});
+    for (url, action) in [
+        ("bank.example", &block),
+        ("*", &block),
+        ("*.example", &block),
+        ("api.shop.example", &map("https://evil.example")),
+        ("api.shop.example", &file),
+        (
+            "api.shop.example",
+            &json!({"kind": "script", "source": "onRequest("}),
+        ),
+    ] {
+        let rule = json!({"name": "x", "url": url, "action": action});
+        let (text, is_error) = fixture.try_tool("save_rule", rule).await;
+        assert!(is_error, "{url} {action}: {text}");
+    }
+    assert!(fixture.approvals.waiting().is_empty());
+    let rule = json!({
+        "name": "x", "url": "*.shop.example", "action": map("http://localhost:3000"),
+    });
+    assert!(!fixture.ask("save_rule", rule, true).await.2);
+
+    // The rules of the user are theirs.
+    let script = RuleAction::Script {
+        source: "function onRequest() { 'private' }".into(),
+    };
+    let mine = fixture.user_rule("api.shop.example", script);
+    fixture.user_rule("bank.example", RuleAction::Block);
+    let list = fixture.tool("list_rules", json!({})).await.to_string();
+    assert!(
+        !list.contains("private") && !list.contains("bank"),
+        "{list}"
+    );
+    assert!(
+        list.contains("mine") && list.contains("1 more rules"),
+        "{list}"
+    );
+    for (tool, arguments) in [
+        ("delete_rule", json!({"id": mine})),
+        (
+            "save_rule",
+            json!({"id": mine, "name": "x", "url": "api.shop.example", "action": block}),
+        ),
+    ] {
+        let (text, is_error) = fixture.try_tool(tool, arguments).await;
+        assert!(is_error && text.contains("made by AI"), "{text}");
+    }
+}
+
+/// Answers everything with what it got.
+async fn echo() -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut io, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut part = [0; 4096];
+                loop {
+                    let read = io.read(&mut part).await.unwrap_or(0);
+                    got.extend_from_slice(&part[..read]);
+                    let text = String::from_utf8_lossy(&got).to_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if read == 0 {
+                            return;
+                        }
+                        continue;
+                    };
+                    let length = head.split("content-length: ").nth(1);
+                    let length = length.and_then(|l| l.lines().next()?.parse().ok());
+                    if body.len() >= length.unwrap_or(0) {
+                        break;
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+                    got.len()
+                );
+                let _ = io.write_all(head.as_bytes()).await;
+                let _ = io.write_all(&got).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn requests_are_repeated_with_changes_and_secrets_stay_hidden() {
+    let fixture = Fixture::new(&["localhost"]).await;
+    let port = echo().await;
+    let url = format!("http://localhost:{port}/a");
+    let auth = ("authorization", "Bearer s3cr3t-s3cr3t");
+    fixture.exchange(1, &url, &[auth, ("x-old", "1")], 401, "{}");
+    let repeat = json!({
+        "repeat_id": 1, "method": "POST", "url": format!("{url}?new=1"),
+        "set_headers": [{"name": "X-New", "value": "2"}], "remove_headers": ["x-old"],
+        "body": "hello",
+    });
+    let (approval, text, is_error) = fixture.ask("send_request", repeat, true).await;
+    assert!(!is_error, "{text}");
+    assert!(approval.warning.is_some() && approval.details.contains("X-New: 2"));
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["request"]["status"], 200);
+    assert!(!text.contains("s3cr3t"), "{text}");
+    // The server did get it.
+    let id = result["request"]["id"].as_u64().unwrap();
+    let got = fixture
+        .store
+        .read(id, |flow| flow.response_body.data().to_vec());
+    let got = String::from_utf8(got.unwrap()).unwrap();
+    assert!(
+        got.contains("Bearer s3cr3t-s3cr3t") && got.ends_with("hello"),
+        "{got}"
+    );
+    assert!(
+        got.starts_with("POST /a?new=1") && !got.contains("x-old"),
+        "{got}"
+    );
+
+    for bad in [
+        json!({"url": "http://other.example/"}),
+        json!({"repeat_id": 1, "url": "http://localhost:1/"}),
+        json!({"repeat_id": 9}),
+        json!({"repeat_id": 1, "set_headers": [{"name": "Authorization", "value": "Bearer HIDDEN"}]}),
+        json!({"repeat_id": 1, "body": "{\"password\": \"HIDDEN\"}"}),
+        json!({}),
+    ] {
+        let (text, is_error) = fixture.try_tool("send_request", bad.clone()).await;
+        assert!(is_error, "{bad}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn paused_requests_go_on_as_the_client_says() {
+    let fixture = Fixture::new(&["localhost"]).await;
+    let port = echo().await;
+    fixture.user_rule(
+        "localhost",
+        RuleAction::Breakpoint {
+            request: true,
+            response: false,
+        },
+    );
+    let mut io = TcpStream::connect(fixture.proxy.addr()).await.unwrap();
+    let request = format!(
+        "POST http://localhost:{port}/x HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\
+         Cookie: sid=s3cr3tvalue\r\nContent-Length: 3\r\n\r\nold"
+    );
+    io.write_all(request.as_bytes()).await.unwrap();
+    let paused = timeout(Duration::from_secs(10), async {
+        loop {
+            let paused = fixture.tool("paused_requests", json!({})).await;
+            if let Some(paused) = paused["paused"].get(0) {
+                return paused.clone();
+            }
+        }
+    });
+    let paused = paused.await.unwrap();
+    assert_eq!(
+        (&paused["waits"], &paused["message"]["body"]),
+        (&json!("request"), &json!("old"))
+    );
+    assert!(!paused.to_string().contains("s3cr3t"), "{paused}");
+    let resume = json!({"pause_id": paused["pause_id"], "action": "continue", "body": "newer"});
+    // While nobody decided, it waits.
+    let answer = fixture.ask("resume_request", resume.clone(), false).await;
+    assert!(answer.2);
+    assert_eq!(fixture.rules.active().paused().len(), 1);
+    let answer = fixture.ask("resume_request", resume, true).await;
+    assert!(!answer.2, "{}", answer.1);
+    let mut reply = String::new();
+    io.read_to_string(&mut reply).await.unwrap();
+    assert!(
+        reply.contains("sid=s3cr3tvalue") && reply.ends_with("newer"),
+        "{reply}"
+    );
+    let id = paused["pause_id"].as_u64().unwrap();
+    assert!(fixture.rules.active().resume(id, Decision::Stop).is_err());
 }

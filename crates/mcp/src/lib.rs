@@ -1,13 +1,18 @@
-//! A local MCP server through which AI clients read recorded traffic.
+//! A local MCP server through which AI clients read recorded traffic, change it
+//! with rules, and send requests.
 //!
-//! It only reads. Clients need a token, see only the hosts that the user
-//! allowed, and never see credentials. Every call is reported to the user.
+//! Clients need a token, see only the hosts that the user allowed, and never see
+//! credentials. Whatever changes something waits until the user agrees. Every
+//! call is reported to the user.
 
+mod act;
+mod approval;
 mod explain;
 mod filter;
 mod server;
 mod tools;
 mod view;
 
+pub use approval::{Approval, Approvals};
 pub use server::{Server, start};
 pub use tools::{Access, Action, ProxyState};

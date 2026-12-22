@@ -3400,12 +3400,14 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "peekwire-core",
  "peekwire-engine",
  "peekwire-store",
  "rmcp",
  "serde",
  "serde_json",
  "subtle",
+ "tempfile",
  "tokio",
 ]
 

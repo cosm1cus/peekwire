@@ -13,6 +13,7 @@ const MAX_HEADER: usize = 300;
 const MAX_PREVIEW: usize = 1_500;
 const MAX_MESSAGE: usize = 300;
 const MAX_MESSAGES: usize = 20;
+const MAX_NOTES: usize = 20;
 const MAX_DEPTH: usize = 6;
 const MAX_FIELDS: usize = 40;
 
@@ -77,7 +78,11 @@ pub(crate) fn row(flow: &Flow) -> Value {
     }
     put(&mut row, "error", summary.error);
     if flow.status.is_none() && flow.error.is_none() && summary.duration.is_none() {
-        row["state"] = "waiting for a response".into();
+        row["state"] = match flow.paused {
+            Some(_) => "waiting at a breakpoint, see paused_requests",
+            None => "waiting for a response",
+        }
+        .into();
     }
     row
 }
@@ -219,6 +224,16 @@ pub(crate) fn detail(flow: &Flow) -> Value {
         "not_decrypted_because",
         flow.tunnel.map(tunnel_reason),
     );
+    if let Some(asked) = &flow.asked {
+        out["asked_for"] = format!("{} {}", asked.method, cut(&asked.url, MAX_URL)).into();
+    }
+    if !flow.rules.is_empty() {
+        out["changed_by_rules"] = json!(flow.rules);
+    }
+    if !flow.notes.is_empty() {
+        let notes = flow.notes.iter().take(MAX_NOTES);
+        out["notes_from_rules"] = notes.map(|note| cut(note, MAX_MESSAGE)).collect();
+    }
     if let Some(server) = &flow.server {
         let connection = &server.connection;
         let mut about = json!({"reused_connection": server.opened == Opened::Earlier});
