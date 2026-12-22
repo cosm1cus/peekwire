@@ -121,7 +121,13 @@ const answerDialog = (path) =>
 '@
     $field = [IntPtr]$edit.Current.NativeWindowHandle
     $window = [IntPtr]$dialog.Current.NativeWindowHandle
-    # The dialog fills in its own name while it opens, so make sure that this one stays.
+    # An answer before the dialog is ready counts as cancelling.
+    foreach ($i in 1..40) {
+      if ([Win.Api]::IsWindowVisible($window)) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    Start-Sleep -Milliseconds 1500
+    # It fills in its own name while it opens, so make sure that this one stays.
     foreach ($i in 1..15) {
       # WM_SETTEXT and WM_GETTEXT, then WM_COMMAND with IDOK.
       [void][Win.Api]::SendMessage($field, 0x0C, [IntPtr]::Zero, '${path}')
@@ -318,8 +324,10 @@ try {
 } catch (error) {
   check("the scenario", false, error);
   console.log(ended.length ? `the app ended with ${ended}` : "the app is still running");
-  // Shows system dialogs, too.
+  // Shows system dialogs, too, and where files ended up.
   if (flags.includes("--ci")) {
+    const find = `Get-ChildItem '${data}', $HOME -Recurse -File -Include *.peekwire*, *.har* -ErrorAction SilentlyContinue | % FullName`;
+    console.log(execFileSync("powershell", ["-NoProfile", "-Command", find]).toString());
     execFileSync("powershell", ["-NoProfile", "-Command", `
       Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
