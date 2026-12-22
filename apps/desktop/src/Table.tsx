@@ -32,8 +32,6 @@ export function Table({ view, selected, onSelect, onSort, onReset }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   /** New rows are followed while the end is in view, until one is chosen. */
   const atEnd = useRef(true);
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
   const { indexes, total, show } = useRows(scroller, rows.length, ROW_HEIGHT);
 
   const follow = sort.key === "id" && !sort.descending;
@@ -44,14 +42,19 @@ export function Table({ view, selected, onSelect, onSort, onReset }: Props) {
   }, [follow, rows.length, show]);
 
   // Opening the details makes the list shorter. Keep the chosen row in view.
+  // A request that was just sent is chosen before it is in the list.
+  const unseen = useRef<number | null>(null);
   useEffect(() => {
-    if (selected === null) return;
-    const index = rowsRef.current.findIndex((row) => row.id === selected);
+    unseen.current = selected;
+  }, [selected]);
+  useEffect(() => {
+    if (unseen.current === null) return;
+    const index = rows.findIndex((row) => row.id === unseen.current);
     if (index < 0) return;
+    unseen.current = null;
     atEnd.current = false;
-    const frame = requestAnimationFrame(() => show(index));
-    return () => cancelAnimationFrame(frame);
-  }, [selected, show]);
+    requestAnimationFrame(() => show(index));
+  }, [selected, rows, show]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     const page = Math.floor((scroller.current?.clientHeight ?? 0) / ROW_HEIGHT) - 1;

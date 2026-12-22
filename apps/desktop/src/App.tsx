@@ -89,9 +89,7 @@ export function App({ backend }: { backend: Backend }) {
   const close = () => setOpen(null);
   /** Show a request that was just sent, whatever the filter says. */
   const show = (id: number) => {
-    const { rows, query } = traffic.getView();
-    const isHidden = rows.length > 0 && query !== EMPTY_QUERY;
-    if (isHidden) traffic.setQuery(EMPTY_QUERY);
+    traffic.reveal(id);
     setSelected(id);
   };
 

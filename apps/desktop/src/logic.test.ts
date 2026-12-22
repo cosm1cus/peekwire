@@ -187,3 +187,15 @@ test("opened files are listed and can be chosen", () => {
   expect(traffic.getView().sources).toEqual([{ name: "a.har", count: 2 }]);
   expect(traffic.getView().rows.map((row) => row.id)).toEqual([2, 3]);
 });
+
+test("a new request is shown even if the filter hides it", () => {
+  const traffic = new Traffic();
+  traffic.apply(changes([flow(1), flow(2)]));
+  const query = { ...EMPTY_QUERY, text: "path:1" };
+  traffic.setQuery(query);
+  traffic.reveal(3);
+  expect(traffic.getView().query).toEqual(query);
+  traffic.apply(changes([flow(3)]));
+  traffic.setSort({ key: "id", descending: false });
+  expect(traffic.getView().rows).toHaveLength(3);
+});

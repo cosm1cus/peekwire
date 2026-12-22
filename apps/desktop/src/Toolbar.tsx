@@ -62,7 +62,7 @@ export function Toolbar(props: Props) {
         ref={props.filterInput}
         type="search"
         className="filter"
-        placeholder="Filter, such as status:4xx -image"
+        placeholder="Filter, e.g. status:4xx"
         title={FILTER_HELP}
         aria-label="Filter"
         spellCheck={false}

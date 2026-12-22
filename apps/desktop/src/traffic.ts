@@ -40,6 +40,7 @@ export class Traffic {
   private listeners = new Set<() => void>();
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private lastCost = 0;
+  private revealed: number | null = null;
   private view: View = {
     rows: [],
     total: 0,
@@ -64,6 +65,12 @@ export class Traffic {
 
   setQuery(query: Query) {
     this.view = { ...this.view, query };
+    this.refresh();
+  }
+
+  /** Drop the filter if it hides this flow, which may still be on its way. */
+  reveal(id: number) {
+    this.revealed = id;
     this.refresh();
   }
 
@@ -133,6 +140,11 @@ export class Traffic {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     const start = performance.now();
+    const revealed = this.revealed === null ? undefined : this.get(this.revealed);
+    if (revealed) {
+      this.revealed = null;
+      if (!compile(this.view.query)(revealed)) this.view = { ...this.view, query: EMPTY_QUERY };
+    }
     const { query, sort } = this.view;
     const matches = compile(query);
     const rows: Summary[] = [];
