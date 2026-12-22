@@ -157,7 +157,7 @@ await Promise.all(
     if (name === "linux" && here === "windows") {
       return checkThere(name, (script) => `wsl.exe -- bash -lc "${script}"`);
     }
-    if (name === "macos" && mac) return checkThere(name, (script) => `ssh ${mac} "zsh -lc '${script}'"`);
+    if (name === "macos" && mac) return checkThere(name, (script) => `ssh -o BatchMode=yes -o ConnectTimeout=10 ${mac} "zsh -lc '${script}'"`);
     console.log(`skip ${name}: ${name === "macos" ? "set PEEKWIRE_MAC to reach a Mac" : "not possible from here"}`);
   }),
 );
