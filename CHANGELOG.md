@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
 - Rules that change traffic: Allow, Block, Map Remote, Map Local, No Caching, Rewrite, Script,
   Breakpoint, DNS and Throttle. They work together in a fixed order. A rule can start from a
