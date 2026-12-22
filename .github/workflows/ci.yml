@@ -8,6 +8,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Only lint and test on this system
+        type: choice
+        default: all
+        options: [all, windows-latest, macos-latest, ubuntu-latest]
 
 permissions:
   contents: read
@@ -23,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: >-
+          ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os)
+          || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -46,7 +54,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb imagemagick webkit2gtk-driver
+            xvfb imagemagick
+          # The name changed between Ubuntu 24.04 and 26.04.
+          sudo apt-get install -qy webkitgtk-webdriver || sudo apt-get install -qy webkit2gtk-driver
       # The desktop crate embeds the built window, so this comes first.
       - name: Window
         working-directory: apps/desktop
@@ -82,7 +92,9 @@ jobs:
 
   # Changes the settings of the whole computer, so it runs apart from the other tests.
   system:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.os == 'all'
+      || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     strategy:
       fail-fast: false
       matrix:
