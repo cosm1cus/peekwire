@@ -169,9 +169,11 @@ function OtherProxy({ backend, busy, connections, apply }: PaneProps) {
           </label>
         </>
       )}
-      <button disabled={busy || (upstream.enabled && (!validPort || !upstream.host.trim()))}>
-        Save proxy
-      </button>
+      {(upstream.enabled || saved.enabled) && (
+        <button disabled={busy || (upstream.enabled && (!validPort || !upstream.host.trim()))}>
+          Save proxy
+        </button>
+      )}
     </form>
   );
 }

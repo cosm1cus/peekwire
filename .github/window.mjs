@@ -1,8 +1,10 @@
 // Uses the real window on Windows like a person would: sends requests again,
 // edits one, saves and opens files, makes rules, stops at a breakpoint, and
-// works like an AI client that needs permission.
+// works like an AI client that needs permission. Looks at GraphQL and gRPC, adds
+// a reverse port and, in CI, lets phones in.
 // node window.mjs <app> <new folder for its data> [--ci] [--stay]
-// --ci also uses the clipboard and trusts a certificate, so run it only there.
+// --ci also uses the clipboard, trusts a certificate and listens to the network,
+// so run it only there.
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -13,12 +15,25 @@ import zlib from "node:zlib";
 
 const [app, folder, ...flags] = process.argv.slice(2);
 const data = resolve(folder);
-const [ORIGIN, PROXY, MCP, DEBUG] = [8123, 9190, 9191, 9333];
+const [ORIGIN, REVERSE, PROXY, MCP, DEBUG] = [8123, 8124, 9190, 9191, 9333];
 mkdirSync(data, { recursive: true });
+const schema = join(data, "shop.proto");
+writeFileSync(
+  schema,
+  `syntax = "proto3"; package shop;
+  service Orders { rpc Get(Order) returns (Order); }
+  message Order { string note = 1; }`,
+);
 writeFileSync(
   join(data, "settings.json"),
-  JSON.stringify({ port: PROXY, ai: { enabled: true, port: MCP, hosts: ["127.0.0.1"] } }),
+  JSON.stringify({
+    port: PROXY,
+    ai: { enabled: true, port: MCP, hosts: ["127.0.0.1"] },
+    schemas: [schema],
+  }),
 );
+/** One gRPC message with `note`. */
+const framed = (note) => Buffer.from([0, 0, 0, 0, note.length + 2, 10, note.length, ...Buffer.from(note)]);
 
 // A shop with a fault: quantities must be numbers.
 const seen = [];
@@ -35,6 +50,12 @@ const origin = http.createServer((request, response) => {
     if (request.method === "GET") {
       const headers = { "content-encoding": "gzip", "set-cookie": "sid=verysecretcookie" };
       return reply(200, '{"items":[{"id":1,"name":"Чай"}]}', headers);
+    }
+    if (request.url === "/graphql") {
+      return reply(200, '{"data":null,"errors":[{"message":"sold out"}]}');
+    }
+    if (request.url === "/shop.Orders/Get") {
+      return reply(200, framed("near the door"), { "content-type": "application/grpc-web+proto" });
     }
     if (Number.isInteger(JSON.parse(text).quantity)) return reply(201, '{"order":77}');
     reply(422, '{"error":"validation_failed","message":"quantity must be an integer"}');
@@ -65,7 +86,7 @@ const check = (name, passed, detail = "") => {
 };
 
 /** Through the proxy, like a program that was told to use it. */
-const ask = (method, path, body, wanted = "status") =>
+const ask = (method, path, body, wanted = "status", type = "application/json") =>
   new Promise((done, failed) => {
     const request = http.request(
       {
@@ -73,7 +94,7 @@ const ask = (method, path, body, wanted = "status") =>
         port: PROXY,
         method,
         path: `http://127.0.0.1:${ORIGIN}${path}`,
-        headers: { Authorization: "Bearer topsecrettoken", "Content-Type": "application/json" },
+        headers: { Authorization: "Bearer topsecrettoken", "Content-Type": type },
       },
       (response) => {
         const chunks = [];
@@ -404,6 +425,42 @@ try {
     check(`after "${choice}", there is ${expected ? "a" : "no"} rule`, (await list()).includes("From AI") === expected, result);
   }
   check("both rules work together", (await products("both")) === "by AI");
+  // Protocols whose failures hide behind a good status, or in binary.
+  const query = { query: "mutation AddItem($id: ID!) { add(id: $id) { total } }", variables: { id: 7 } };
+  await ask("POST", "/graphql", JSON.stringify(query));
+  await choose("mutation AddItem");
+  await until("the GraphQL failure", async () => (await text(".explanation")).includes("sold out"));
+  await ask("POST", "/shop.Orders/Get", framed("order 5"), "status", "application/grpc-web+proto");
+  await choose("/shop.Orders/Get");
+  await until("the gRPC message", async () => (await text(".side:last-child")).includes("near the door"));
+  check("gRPC messages have names", (await text(".side:last-child .code")).includes('"note"'));
+  await picture("grpc");
+
+  // An application that cannot use a proxy.
+  await run(`document.querySelector(".controls button:last-child").click()`);
+  await click("Connections", "dialog");
+  await fill("[aria-label='Port on this computer']", String(REVERSE));
+  await fill("[aria-label='Address of the server']", `http://127.0.0.1:${ORIGIN}`);
+  await click("Add port", "dialog");
+  await until("the reverse port", async () => (await text("dialog .entries")).includes(REVERSE));
+  await picture("connections");
+  await click("Close", "dialog");
+  const direct = await fetch(`http://127.0.0.1:${REVERSE}/api/reverse`);
+  check("a reverse port leads to the server", direct.ok && seen.at(-1)[1] === "/api/reverse", seen.at(-1));
+  await choose("/api/reverse");
+
+  if (flags.includes("--ci")) {
+    await click("Phones", ".toolbar");
+    await run(`document.querySelector("dialog [role=switch]").click()`);
+    const link = await until("the link for phones", () => text(".phone code"));
+    const setup = await (await fetch(link)).text();
+    check("the link for phones leads to PeekWire", setup.includes("PeekWire is running"), link);
+    await picture("phones");
+    await run(`document.querySelector("dialog [role=switch]").click()`);
+    await until("the closed network", async () => (await text(".phone")) === "");
+    await click("Close", "dialog");
+  }
+
   await click("AI access");
   await until("the log", async () => (await text(".log")).includes("find_requests"));
   await picture("ai");
