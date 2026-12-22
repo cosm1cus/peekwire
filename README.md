@@ -12,25 +12,49 @@
   <a href="https://ko-fi.com/cosm1cus"><img src="https://img.shields.io/badge/Ko--fi-support-7c3aed?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
-**Status: early prototype.** The proxy engine works; there is no app to install yet.
+**Status: alpha.** You can watch traffic. Repeating and changing requests, saved sessions and the
+MCP server for AI clients come next. There are no installers yet.
 See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian).
 
-## Try the engine
+## What works
 
-You need Rust 1.97 or later, CMake and a C compiler.
+- Decrypts HTTPS, HTTP/1.1, HTTP/2 and WebSocket traffic.
+- Turns the system proxy on, and back to what it was when you close the app or it crashes.
+- Shows which app sent each request, and where its time went: DNS, connect, TLS, waiting.
+- Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
+- Shows content as formatted JSON, highlighted text, an image or hex.
+- Explains failed connections, and can leave chosen hosts encrypted.
+
+Its certificate is made on your computer, and the key stays there. The proxy only accepts
+connections from the same computer.
+
+## Run it
+
+You need Rust 1.97 or later, Node.js 22.12 or later, CMake, a C compiler and the
+[system packages for Tauri](https://tauri.app/start/prerequisites/).
 
 ```sh
-cargo run --example watch -- ca.pem
-curl -x http://127.0.0.1:9090 --cacert ca.pem https://example.com
+cd apps/desktop
+npm install
+npm run tauri dev
 ```
 
-On Windows, add `--ssl-no-revoke` to `curl`.
+The window guides you through the certificate and the system proxy.
 
-## Test
+- **Firefox on Linux** has a certificate store of its own. Import the certificate from the settings
+  by hand.
+- **Command line tools** often ignore the system proxy. The first screen shows how to start `curl`.
+
+## Work on it
 
 ```sh
-cargo test --workspace
+cargo test --workspace             # needs a built window: npm run build in apps/desktop
+npm --prefix apps/desktop test
+npm --prefix apps/desktop run dev  # the window in a browser, with invented traffic
 ```
+
+The tests in `crates/platform` that change the proxy and certificates of the computer are ignored.
+CI runs them on all three systems.
 
 ## License
 
