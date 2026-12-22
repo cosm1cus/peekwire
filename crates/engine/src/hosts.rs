@@ -1,5 +1,7 @@
 use std::sync::{PoisonError, RwLock};
 
+use peekwire_core::wildcard;
+
 /// Host patterns that can be changed while they are in use. The proxy passes on
 /// the TLS of such hosts untouched.
 #[derive(Debug, Default)]
@@ -20,29 +22,8 @@ impl HostList {
     pub fn contains(&self, host: &str) -> bool {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let patterns = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        patterns.iter().any(|p| matches(p, &host))
+        patterns.iter().any(|p| wildcard(p, &host).is_some())
     }
-}
-
-fn matches(pattern: &str, host: &str) -> bool {
-    let Some((prefix, rest)) = pattern.split_once('*') else {
-        return pattern == host;
-    };
-    let Some(mut host) = host.strip_prefix(prefix) else {
-        return false;
-    };
-    // Taking the earliest match of each middle part leaves the most for the rest.
-    let mut parts = rest.split('*').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return host.ends_with(part);
-        }
-        let Some(at) = host.find(part) else {
-            return false;
-        };
-        host = &host[at + part.len()..];
-    }
-    true
 }
 
 #[cfg(test)]

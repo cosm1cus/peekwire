@@ -8,6 +8,7 @@ use std::{
 };
 
 use bytes::Bytes;
+pub use peekwire_core::{Header, Side};
 
 /// Identifies one request/response exchange, or one opaque tunnel, within a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,13 +31,6 @@ impl FlowId {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
-}
-
-/// One header line, spelled as it was on the wire.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Header {
-    pub name: String,
-    pub value: Bytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +134,31 @@ pub enum Event {
         uri: String,
         version: String,
         headers: Vec<Header>,
+    },
+    /// Rules changed the request before it is sent.
+    RequestChanged {
+        id: FlowId,
+        method: String,
+        uri: String,
+        headers: Vec<Header>,
+    },
+    /// A rule did something to this exchange.
+    RuleApplied {
+        id: FlowId,
+        rule: String,
+    },
+    /// Something a rule wants the user to know, such as a line from a script.
+    Note {
+        id: FlowId,
+        text: String,
+    },
+    /// The exchange waits at a breakpoint. See [`Rules::paused`](crate::Rules::paused).
+    Paused {
+        id: FlowId,
+        side: Side,
+    },
+    Resumed {
+        id: FlowId,
     },
     Response {
         id: FlowId,

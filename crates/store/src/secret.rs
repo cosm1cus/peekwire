@@ -69,6 +69,12 @@ const MAX_CONTENT: usize = 64 * 1024 * 1024;
 /// Hide everything secret in a flow.
 pub fn hide(flow: &mut Flow) {
     flow.url = hide_url(&flow.url);
+    if let Some(asked) = &mut flow.asked {
+        asked.url = hide_url(&asked.url);
+    }
+    for note in &mut flow.notes {
+        *note = hide_text(note, "");
+    }
     for direction in [Direction::ToServer, Direction::ToClient] {
         let kind = header(flow.headers(direction), "content-type")
             .unwrap_or_default()

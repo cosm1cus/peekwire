@@ -12,6 +12,8 @@ publish.workspace = true
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 bytes = "1"
 futures-util = "0.3"
+peekwire-core = { path = "../core" }
+peekwire-script = { path = "../script" }
 # Pinned: rama breaks its API between minor releases.
 rama = { version = "=0.5.0", default-features = false, features = ["std", "http-full", "rustls", "ring", "tcp", "dns"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
@@ -28,7 +30,10 @@ tracing = "0.1"
 # share no HTTP code with the engine.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+flate2 = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 

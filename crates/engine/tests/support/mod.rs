@@ -1,5 +1,7 @@
 //! A TLS origin and a proxy client that share no HTTP or TLS setup with the engine.
 
+#![allow(dead_code, reason = "every test file uses a part of it")]
+
 use std::{
     future::Future,
     net::SocketAddr,
@@ -8,7 +10,7 @@ use std::{
 };
 
 use peekwire_engine::{
-    CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Rejections, start,
+    CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Rejections, Rules, start,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::{
@@ -63,6 +65,7 @@ pub struct TestProxy {
     pub ca: Arc<CertAuthority>,
     pub bypass: Arc<HostList>,
     pub rejections: Arc<Rejections>,
+    pub rules: Arc<Rules>,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -75,6 +78,7 @@ impl TestProxy {
         config.server_roots = Some(server_roots);
         let bypass = config.bypass.clone();
         let rejections = config.rejections.clone();
+        let rules = config.rules.clone();
         let handle = start(
             config,
             Arc::new(move |event| sink.lock().unwrap().push(event)),
@@ -86,6 +90,7 @@ impl TestProxy {
             ca,
             bypass,
             rejections,
+            rules,
             events,
         }
     }

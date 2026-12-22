@@ -264,6 +264,16 @@ impl Store {
                 flow.server = server;
                 flow.finish();
             }),
+            Event::RequestChanged {
+                id,
+                method,
+                uri,
+                headers,
+            } => state.update(id, |flow| flow.change(method, uri, headers)),
+            Event::RuleApplied { id, rule } => state.update(id, |flow| flow.add_rule(rule)),
+            Event::Note { id, text } => state.update(id, |flow| flow.add_note(text)),
+            Event::Paused { id, side } => state.update(id, |flow| flow.paused = Some(side)),
+            Event::Resumed { id } => state.update(id, |flow| flow.paused = None),
             Event::BodyChunk {
                 id,
                 direction,
@@ -409,12 +419,9 @@ impl State {
         let Some(flow) = self.flows.get_mut(&id.0) else {
             return;
         };
-        let headers = flow.response_headers.len();
         let before = flow.metadata_size();
         change(flow);
-        if flow.response_headers.len() != headers {
-            self.metadata = self.metadata + flow.metadata_size() - before;
-        }
+        self.metadata = self.metadata + flow.metadata_size() - before;
         self.by_revision.remove(&flow.revision);
         self.revision += 1;
         flow.revision = self.revision;
@@ -466,7 +473,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use peekwire_engine::{Direction, Header, Payload};
+    use peekwire_engine::{Direction, Header, Payload, Side};
 
     use super::*;
     use crate::body::BodyState;
@@ -579,6 +586,45 @@ mod tests {
         assert_eq!(summary.mime.as_deref(), Some("text/html"));
         assert_eq!(summary.response_size, 5);
         assert!(summary.duration.is_some());
+        check(&store);
+    }
+
+    #[test]
+    fn what_rules_did_is_kept() {
+        let store = Store::default();
+        store.record(request(1));
+        let id = FlowId(1);
+        for _ in 0..2 {
+            store.record(Event::RuleApplied {
+                id,
+                rule: "Rewrite".into(),
+            });
+        }
+        store.record(Event::Note {
+            id,
+            text: "hello".into(),
+        });
+        store.record(Event::Paused {
+            id,
+            side: Side::Request,
+        });
+        for host in ["b.test", "c.test"] {
+            store.record(Event::RequestChanged {
+                id,
+                method: "GET".into(),
+                uri: format!("http://{host}/"),
+                headers: Vec::new(),
+            });
+        }
+        let summary = store.changes(0, 10).flows.remove(0);
+        assert_eq!(summary.host, "c.test");
+        assert!(summary.by_rules && summary.paused);
+        store.record(Event::Resumed { id });
+        assert!(!store.changes(0, 10).flows[0].paused);
+        store.read(1, |flow| {
+            assert_eq!((flow.rules.len(), flow.notes.len()), (1, 1));
+            assert!(flow.asked.as_ref().unwrap().url.contains("example.com"));
+        });
         check(&store);
     }
 

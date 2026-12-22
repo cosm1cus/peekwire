@@ -7,6 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use peekwire_core::Url;
 use rama::{
     ServiceInput,
     extensions::{Extension, ExtensionsRef},
@@ -106,48 +107,6 @@ pub struct Sender {
     pub(crate) ca: Arc<CertAuthority>,
     pub(crate) own: OwnConnections,
     pub(crate) scope: WeakScope,
-}
-
-struct Url<'a> {
-    secure: bool,
-    /// The host, with a port if one was written.
-    authority: &'a str,
-    host: &'a str,
-    port: u16,
-    path: String,
-}
-
-impl<'a> Url<'a> {
-    fn parse(url: &'a str) -> Option<Self> {
-        let (scheme, rest) = url.split_once("://")?;
-        let secure = match scheme.to_ascii_lowercase().as_str() {
-            "https" => true,
-            "http" => false,
-            _ => return None,
-        };
-        let rest = rest.split('#').next()?;
-        let end = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, path) = rest.split_at(end);
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
-            _ => (authority, if secure { 443 } else { 80 }),
-        };
-        let unusual = |c: char| c.is_whitespace() || c.is_control() || !c.is_ascii();
-        if host.is_empty() || url.contains(unusual) || authority.contains('@') {
-            return None;
-        }
-        Some(Self {
-            secure,
-            authority,
-            host,
-            port,
-            path: if path.starts_with('/') {
-                path.to_owned()
-            } else {
-                format!("/{path}")
-            },
-        })
-    }
 }
 
 impl Sender {
@@ -366,42 +325,4 @@ where
         frame.map_err(SendError::failed)?;
     }
     Ok(())
-}
-
-/// Whether a connection was made by a [`Sender`].
-pub(crate) fn is_own(stream: &impl ExtensionsRef) -> bool {
-    stream.extensions().get_ref::<Own>().is_some()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn urls() {
-        let parse = |url| {
-            let url: Url = Url::parse(url)?;
-            Some((url.secure, url.host.to_owned(), url.port, url.path))
-        };
-        let expect = |secure, host: &str, port, path: &str| {
-            Some((secure, host.to_owned(), port, path.to_owned()))
-        };
-        assert_eq!(parse("https://a.b"), expect(true, "a.b", 443, "/"));
-        assert_eq!(parse("HTTP://a:8?x#y"), expect(false, "a", 8, "/?x"));
-        assert_eq!(
-            parse("https://[::1]:8443/p?q=a:b"),
-            expect(true, "[::1]", 8443, "/p?q=a:b")
-        );
-        for bad in [
-            "a.b/c",
-            "ftp://a",
-            "https://",
-            "https://a:x/",
-            "https://a/b c",
-            "https://a/b\r\nX: y",
-            "https://user:pass@a/",
-        ] {
-            assert_eq!(parse(bad), None, "{bad}");
-        }
-    }
 }

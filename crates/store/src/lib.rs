@@ -12,10 +12,11 @@ mod saved;
 pub mod secret;
 mod store;
 
-pub use body::{Body, BodyState, DecodeError, Decoded, decode};
+pub use body::{Body, BodyState};
 pub use curl::{Shell, curl};
 pub use flow::{
-    Content, ContentNote, Flow, FlowKind, Message, Phases, RawContent, Summary, Timing, header,
+    Asked, Content, ContentNote, Flow, FlowKind, Message, Phases, RawContent, Summary, Timing,
+    header,
 };
 pub use har::{read_har, write_har};
 pub use repeat::Draft;

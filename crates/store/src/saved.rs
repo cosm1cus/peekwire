@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     body::{Body, BodyState},
-    flow::{Flow, FlowKind, Message, Phases, Timing},
+    flow::{Asked, Flow, FlowKind, Message, Phases, Timing},
     store::ClientInfo,
 };
 
@@ -74,6 +74,13 @@ struct Record {
     response_started: Option<u64>,
     finished: Option<u64>,
     known_phases: Option<Phases>,
+    // Since 0.2. Older programs leave them out and pass over them.
+    #[serde(default)]
+    asked: Option<Asked>,
+    #[serde(default)]
+    rules: Vec<String>,
+    #[serde(default)]
+    notes: Vec<String>,
 }
 
 /// A header. Values can hold any bytes, so each byte becomes one character.
@@ -264,6 +271,9 @@ impl From<&Flow> for Record {
             response_started: timing.response_started.map(nanos),
             finished: Some(nanos(finished)),
             known_phases: flow.known_phases,
+            asked: flow.asked.clone(),
+            rules: flow.rules.clone(),
+            notes: flow.notes.clone(),
         }
     }
 }
@@ -296,6 +306,9 @@ impl Record {
         });
         flow.server = self.server.map(Into::into);
         flow.known_phases = self.known_phases;
+        flow.asked = self.asked;
+        flow.rules = self.rules;
+        flow.notes = self.notes;
         flow.timing = Timing {
             started: UNIX_EPOCH
                 .checked_add(Duration::from_nanos(self.started))

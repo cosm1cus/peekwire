@@ -4,13 +4,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use peekwire_core::{DecodeError, decode};
 use peekwire_engine::{
-    ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse, TunnelReason,
+    ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse, Side, TunnelReason,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    body::{Body, BodyState, DecodeError, decode},
+    body::{Body, BodyState},
     store::ClientInfo,
 };
 
@@ -138,6 +139,16 @@ impl RawContent {
     }
 }
 
+/// The most lines that rules can add to one flow.
+const MAX_NOTES: usize = 200;
+
+/// What an application asked for, if rules made something else of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    pub method: String,
+    pub url: String,
+}
+
 /// One row of the traffic list: an exchange, a tunnel or a failed connection.
 #[derive(Debug, Clone)]
 pub struct Flow {
@@ -163,6 +174,14 @@ pub struct Flow {
     pub tunnel: Option<TunnelReason>,
     pub server: Option<ServerUse>,
     pub timing: Timing,
+    /// Set if rules changed the address or the method.
+    pub asked: Option<Asked>,
+    /// The rules that did something here, in their order.
+    pub rules: Vec<String>,
+    /// What rules have to tell, such as the output of scripts.
+    pub notes: Vec<String>,
+    /// Waits at a breakpoint.
+    pub paused: Option<Side>,
     /// Known from a file instead of being measured.
     pub(crate) known_phases: Option<Phases>,
     /// The file this was opened from.
@@ -193,6 +212,10 @@ impl Flow {
             tunnel: None,
             server: None,
             timing: Timing::start(),
+            asked: None,
+            rules: Vec::new(),
+            notes: Vec::new(),
+            paused: None,
             known_phases: None,
             source: None,
             revision: 0,
@@ -226,6 +249,41 @@ impl Flow {
             duration: self.timing.finished.map(|d| d.as_secs_f64() * 1000.0),
             error: self.error.clone(),
             source: self.source.clone(),
+            by_rules: !self.rules.is_empty(),
+            paused: self.paused.is_some(),
+        }
+    }
+
+    /// The host this went to, and the one it was meant for.
+    pub fn hosts(&self) -> impl Iterator<Item = &str> {
+        let asked = self.asked.as_ref().map(|asked| host_of(&asked.url));
+        std::iter::once(self.host.as_str()).chain(asked)
+    }
+
+    /// Rules made something else of the request.
+    pub(crate) fn change(&mut self, method: String, url: String, headers: Vec<Header>) {
+        if self.asked.is_none() && (&self.method, &self.url) != (&method, &url) {
+            self.asked = Some(Asked {
+                method: self.method.clone(),
+                url: self.url.clone(),
+            });
+        }
+        host_of(&url).clone_into(&mut self.host);
+        self.method = method;
+        self.url = url;
+        self.request_headers = headers;
+    }
+
+    pub(crate) fn add_rule(&mut self, rule: String) {
+        // Many work on both the request and the response.
+        if !self.rules.contains(&rule) {
+            self.rules.push(rule);
+        }
+    }
+
+    pub(crate) fn add_note(&mut self, note: String) {
+        if self.notes.len() < MAX_NOTES {
+            self.notes.push(note);
         }
     }
 
@@ -301,6 +359,12 @@ impl Flow {
         let headers = self.request_headers.iter().chain(&self.response_headers);
         size_of::<Self>()
             + 2 * self.url.len()
+            + self
+                .rules
+                .iter()
+                .chain(&self.notes)
+                .map(String::len)
+                .sum::<usize>()
             + headers
                 .map(|h| size_of::<Header>() + h.name.len() + h.value.len())
                 .sum::<usize>()
@@ -401,6 +465,10 @@ pub struct Summary {
     pub duration: Option<f64>,
     pub error: Option<String>,
     pub source: Option<Arc<str>>,
+    /// Rules did something here.
+    pub by_rules: bool,
+    /// Waits at a breakpoint.
+    pub paused: bool,
 }
 
 #[cfg(test)]

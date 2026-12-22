@@ -7,25 +7,26 @@ use std::{
 
 use rama::{
     Service,
-    extensions::ExtensionsRef,
-    http::{Version, conn::TargetHttpVersion},
+    error::BoxError,
+    extensions::{Extensions, ExtensionsRef},
     io::{Bridge, BridgeIo, Io},
     net::client::ConnectorTarget,
-    tls::rustls::{client, server},
+    tls::rustls::{client::TlsStream as ServerStream, server},
 };
 use rustls::{
-    ClientConfig, ServerConfig, pki_types::ServerName, server::Acceptor, sign::SingleCertAndKey,
+    ClientConfig, ServerConfig, crypto::CryptoProvider, server::Acceptor, sign::SingleCertAndKey,
 };
 use tokio::time::timeout;
-use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
+use tokio_rustls::{LazyConfigAcceptor, StartHandshake};
 
 use crate::{
     ca::CertAuthority,
     capture::Intercepted,
-    connect::{ServerSide, client, target},
-    event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSession, TlsSide},
+    connect::{ServerSide, client, connect_tls, http_version, target},
+    event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSide},
     rejection::{Rejection, Rejections},
-    send::is_own,
+    rules::Rules,
+    send::Own,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,14 +36,21 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The server handshake runs first, so the client is only ever offered the
 /// protocol the server really speaks.
 #[derive(Clone)]
-pub(crate) struct TlsIntercept<S> {
-    pub(crate) ca: Arc<CertAuthority>,
+pub(crate) struct TlsIntercept<S, O> {
+    pub(crate) terminate: Terminate,
     /// Verifies server certificates. ALPN is filled in per connection.
     pub(crate) client_config: Arc<ClientConfig>,
     pub(crate) rejections: Arc<Rejections>,
+    pub(crate) rules: Arc<Rules>,
     pub(crate) recorder: Arc<dyn Recorder>,
     pub(crate) inner: S,
+    /// Serves an application without a connection to its server.
+    pub(crate) alone: O,
 }
+
+/// Uses only the side of the application.
+#[derive(Clone)]
+pub(crate) struct TlsAlone<S, O>(pub(crate) TlsIntercept<S, O>);
 
 struct Failure {
     /// The name the client asked for, if it got that far.
@@ -64,14 +72,25 @@ impl Failure {
     }
 }
 
-type PlaintextBridge<I, E> = BridgeIo<server::TlsStream<I>, client::TlsStream<E>>;
+type PlaintextBridge<I, E> = BridgeIo<server::TlsStream<I>, ServerStream<E>>;
 
-impl<S> TlsIntercept<S> {
-    async fn handshake<I, E>(&self, ingress: I, egress: E) -> Result<PlaintextBridge<I, E>, Failure>
-    where
-        I: Io + Unpin + ExtensionsRef,
-        E: Io + Unpin + ExtensionsRef,
-    {
+/// Speaks TLS with applications, as whatever server they ask for.
+#[derive(Clone)]
+pub(crate) struct Terminate {
+    pub(crate) ca: Arc<CertAuthority>,
+    pub(crate) provider: Arc<CryptoProvider>,
+}
+
+/// A client that said what it wants, and waits for an answer.
+struct Hello<I> {
+    start: StartHandshake<I>,
+    host: String,
+    /// The protocols it offers, minus those we cannot relay.
+    offered: Vec<Vec<u8>>,
+}
+
+impl<I: Io + Unpin + ExtensionsRef> Hello<I> {
+    async fn read(ingress: I) -> Result<Self, Failure> {
         // Used when the client sends no SNI, as with bare IP addresses.
         let fallback = ingress
             .extensions()
@@ -86,67 +105,80 @@ impl<S> TlsIntercept<S> {
             .map(str::to_owned)
             .or(fallback)
             .ok_or_else(|| Failure::new(None, TlsSide::Client, "no server name"))?;
-        // Offer the server what the client offered, minus protocols we cannot relay.
-        let offered: Vec<Vec<u8>> = hello
+        let offered = hello
             .alpn()
             .into_iter()
             .flatten()
             .filter(|p| matches!(*p, b"h2" | b"http/1.1"))
             .map(<[u8]>::to_vec)
             .collect();
+        Ok(Self {
+            start,
+            host,
+            offered,
+        })
+    }
 
-        let name = ServerName::try_from(host.clone())
-            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
-        let mut client_config = ClientConfig::clone(&self.client_config);
-        client_config.alpn_protocols = offered;
-        let started = Instant::now();
-        let server_side = TlsConnector::from(Arc::new(client_config))
-            .connect(name, egress)
-            .await
-            .map_err(|e| Failure::new(host.clone(), TlsSide::Server, e))?;
-        let session = server_side.get_ref().1;
-        let selected = session.alpn_protocol().map(<[u8]>::to_vec);
-        let tls = TlsSession {
-            version: session
-                .protocol_version()
-                .map(|v| v.as_str().unwrap_or("?").replace('_', "."))
-                .unwrap_or_default(),
-            cipher: session
-                .negotiated_cipher_suite()
-                .map(|c| format!("{:?}", c.suite()))
-                .unwrap_or_default(),
-            handshake: started.elapsed(),
-        };
-
-        let leaf = self
-            .ca
-            .leaf_for(&host)
-            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
-        let mut server_config =
-            ServerConfig::builder_with_provider(self.client_config.crypto_provider().clone())
-                .with_safe_default_protocol_versions()
-                .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(SingleCertAndKey::from(leaf)));
-        server_config.alpn_protocols = selected.iter().cloned().collect();
-        let client_side = start
-            .into_stream(Arc::new(server_config))
+    async fn answer(
+        self,
+        terminate: &Terminate,
+        alpn: Vec<Vec<u8>>,
+    ) -> Result<server::TlsStream<I>, Failure> {
+        let failed = |e: &dyn Display| Failure::new(self.host.clone(), TlsSide::Client, e);
+        let leaf = terminate.ca.leaf_for(&self.host).map_err(|e| failed(&e))?;
+        let mut config = ServerConfig::builder_with_provider(terminate.provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| failed(&e))?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(leaf)));
+        config.alpn_protocols = alpn;
+        let stream = self
+            .start
+            .into_stream(Arc::new(config))
             .await
             .map_err(|e| {
-                let mut failure = Failure::new(host.clone(), TlsSide::Client, &e);
+                let mut failure = Failure::new(self.host.clone(), TlsSide::Client, &e);
                 failure.answer = Some(e);
                 failure
             })?;
+        let stream = server::TlsStream::new(stream);
+        stream.extensions().insert(Intercepted);
+        Ok(stream)
+    }
+}
 
-        let egress = client::TlsStream::new(server_side);
-        egress
-            .extensions()
-            .insert(TargetHttpVersion(match selected.as_deref() {
-                Some(b"h2") => Version::HTTP_2,
-                _ => Version::HTTP_11,
-            }));
-        let ingress = server::TlsStream::new(client_side);
-        ingress.extensions().insert(Intercepted);
+/// How a handshake can end well.
+enum Plaintext<I, E> {
+    Both(Box<PlaintextBridge<I, E>>),
+    /// The server refused, but rules may answer in its place.
+    ClientOnly(Box<server::TlsStream<I>>),
+}
+
+impl<S, O> TlsIntercept<S, O> {
+    async fn handshake<I, E>(&self, ingress: I, egress: E) -> Result<Plaintext<I, E>, Failure>
+    where
+        I: Io + Unpin + ExtensionsRef,
+        E: Io + Unpin + ExtensionsRef,
+    {
+        let hello = Hello::read(ingress).await?;
+        let offered = hello.offered.clone();
+        let connected = connect_tls(&self.client_config, &hello.host, offered, egress).await;
+        let (egress, tls) = match connected {
+            Ok(connected) => connected,
+            Err(_) if self.rules.may_answer(&hello.host) => {
+                let offered = hello.offered.clone();
+                let ingress = hello.answer(&self.terminate, offered).await?;
+                return Ok(Plaintext::ClientOnly(Box::new(ingress)));
+            }
+            Err(error) => return Err(Failure::new(hello.host, TlsSide::Server, error)),
+        };
+        let version = http_version(&egress);
+        let selected = egress.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+        let ingress = hello
+            .answer(&self.terminate, selected.into_iter().collect())
+            .await?;
+        let egress = ServerStream::new(egress);
+        egress.extensions().insert(version);
         let connection = ingress.extensions().get_ref::<ServerSide>().map(|side| {
             ServerSide::new(ServerConnection {
                 tls: Some(tls),
@@ -156,57 +188,106 @@ impl<S> TlsIntercept<S> {
         if let Some(connection) = connection {
             ingress.extensions().insert(connection);
         }
-        Ok(Bridge::io(ingress, egress))
+        Ok(Plaintext::Both(Box::new(Bridge::io(ingress, egress))))
+    }
+
+    /// Record why a handshake failed, and give up on an application that keeps
+    /// refusing our certificate.
+    async fn failed(&self, failure: Failure, extensions: &Extensions, elapsed: Duration) {
+        let client = client(extensions);
+        let target = target(extensions.get_ref());
+        self.recorder.record(Event::TlsFailed {
+            id: FlowId::next(),
+            client,
+            target: Target {
+                host: failure.host.unwrap_or_else(|| target.host.clone()),
+                port: target.port,
+            },
+            side: failure.side,
+            error: failure.error,
+            elapsed,
+        });
+        let is_own = extensions.get_ref::<Own>().is_some();
+        if let Some(answer) = failure.answer.filter(|_| !is_own)
+            && let Some(Rejection { host, app }) =
+                self.rejections.failed(client, &target.host, &answer).await
+        {
+            self.recorder.record(Event::HostRejected { host, app });
+        }
     }
 }
 
-impl<S, I, E> Service<Bridge<I, E>> for TlsIntercept<S>
+impl<S, O, I, E> Service<Bridge<I, E>> for TlsIntercept<S, O>
 where
     I: Io + Unpin + ExtensionsRef,
     E: Io + Unpin + ExtensionsRef,
-    S: Service<PlaintextBridge<I, E>, Output = ()>,
+    S: Service<PlaintextBridge<I, E>, Output = (), Error: Into<BoxError>>,
+    O: Service<server::TlsStream<I>, Error: Into<BoxError>>,
 {
     type Output = ();
-    type Error = S::Error;
+    type Error = BoxError;
 
-    async fn serve(&self, Bridge { ingress, egress }: Bridge<I, E>) -> Result<(), S::Error> {
-        let client = client(ingress.extensions());
-        let own = is_own(&ingress);
-        let target = target(ingress.extensions().get_ref());
+    async fn serve(&self, Bridge { ingress, egress }: Bridge<I, E>) -> Result<(), BoxError> {
+        let extensions = ingress.extensions().clone();
         let started = Instant::now();
         let result = timeout(HANDSHAKE_TIMEOUT, self.handshake(ingress, egress))
             .await
             .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
         match result {
-            Ok(bridge) => {
-                if !own {
-                    self.rejections.succeeded(client, &target.host).await;
+            Ok(plaintext) => {
+                if extensions.get_ref::<Own>().is_none() {
+                    let host = target(extensions.get_ref()).host;
+                    self.rejections.succeeded(client(&extensions), &host).await;
                 }
-                self.inner.serve(bridge).await
+                match plaintext {
+                    Plaintext::Both(bridge) => self.inner.serve(*bridge).await.map_err(Into::into),
+                    Plaintext::ClientOnly(ingress) => self
+                        .alone
+                        .serve(*ingress)
+                        .await
+                        .map(drop)
+                        .map_err(Into::into),
+                }
             }
-            Err(Failure {
-                host,
-                side,
-                error,
-                answer,
-            }) => {
-                self.recorder.record(Event::TlsFailed {
-                    id: FlowId::next(),
-                    client,
-                    target: Target {
-                        host: host.unwrap_or_else(|| target.host.clone()),
-                        port: target.port,
-                    },
-                    side,
-                    error,
-                    elapsed: started.elapsed(),
-                });
-                if let Some(answer) = answer.filter(|_| !own)
-                    && let Some(Rejection { host, app }) =
-                        self.rejections.failed(client, &target.host, &answer).await
-                {
-                    self.recorder.record(Event::HostRejected { host, app });
-                }
+            Err(failure) => {
+                self.failed(failure, &extensions, started.elapsed()).await;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl<S, O, I> Service<I> for TlsAlone<S, O>
+where
+    I: Io + Unpin + ExtensionsRef,
+    S: Clone + Send + Sync + 'static,
+    O: Service<server::TlsStream<I>, Error: Into<BoxError>>,
+{
+    type Output = ();
+    type Error = BoxError;
+
+    async fn serve(&self, ingress: I) -> Result<(), BoxError> {
+        let extensions = ingress.extensions().clone();
+        let started = Instant::now();
+        let handshake = async {
+            let hello = Hello::read(ingress).await?;
+            let offered = hello.offered.clone();
+            hello.answer(&self.0.terminate, offered).await
+        };
+        let result = timeout(HANDSHAKE_TIMEOUT, handshake)
+            .await
+            .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
+        match result {
+            Ok(ingress) => self
+                .0
+                .alone
+                .serve(ingress)
+                .await
+                .map(drop)
+                .map_err(Into::into),
+            Err(failure) => {
+                let elapsed = started.elapsed();
+                self.0.failed(failure, &extensions, elapsed).await;
                 Ok(())
             }
         }

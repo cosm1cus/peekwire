@@ -1,5 +1,4 @@
 use std::{
-    convert::Infallible,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -9,20 +8,19 @@ use rama::{
     Layer, Service,
     error::BoxError,
     extensions::ExtensionsRef,
-    graceful::{Cause, Scope, WeakScope},
+    graceful::{Cause, Scope},
     http::{
         client::EasyHttpWebClient,
         layer::{
             map_response_body::MapResponseBodyLayer,
             remove_header::{RemoveRequestHeaderLayer, RemoveResponseHeaderLayer},
-            upgrade::{EagerHttpProxyConnector, UpgradeLayer, mitm::HttpUpgradeMitmRelayLayer},
+            upgrade::{UpgradeLayer, mitm::HttpUpgradeMitmRelayLayer},
         },
         matcher::MethodMatcher,
         proxy::mitm::{DefaultErrorResponse, HttpMitmRelay},
         server::HttpServer,
         ws::handshake::matcher::HttpWebSocketRelayServiceRequestMatcher,
     },
-    io::{BridgeIo, Io},
     layer::{ArcLayer, ConsumeErrLayer},
     net::{http::server::HttpPeekRouter, proxy::IoForwardService, stream::SocketInfo},
     tcp::{TcpStream, server::TcpListener},
@@ -34,14 +32,15 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use crate::{
     ca::CertAuthority,
     capture::{CaptureLayer, RelayWebSocket},
-    connect::{Client, Connector},
+    connect::{Client, Connector, RequestConnector},
     event::{ClientId, Event, Recorder, TunnelReason},
     hosts::HostList,
     local::LocalPageLayer,
     rejection::Rejections,
+    rules::Rules,
     send::{Own, OwnConnections, Sender},
-    tls::TlsIntercept,
-    tunnel::{Forward, TunnelEntry},
+    tls::{Terminate, TlsAlone, TlsIntercept},
+    tunnel::{Forward, OpenTunnel, TunnelEntry},
 };
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -52,6 +51,7 @@ pub struct ProxyConfig {
     pub ca: Arc<CertAuthority>,
     pub bypass: Arc<HostList>,
     pub rejections: Arc<Rejections>,
+    pub rules: Arc<Rules>,
     /// Trust only these roots for server certificates instead of the operating system's.
     pub server_roots: Option<Vec<CertificateDer<'static>>>,
 }
@@ -64,6 +64,7 @@ impl ProxyConfig {
             ca,
             bypass: Arc::default(),
             rejections: Arc::default(),
+            rules: Arc::default(),
             server_roots: None,
         }
     }
@@ -133,38 +134,97 @@ pub async fn start(
 
     let connector = Connector {
         recorder: recorder.clone(),
+        rules: config.rules.clone(),
     };
-    let connect = EagerHttpProxyConnector::new(
-        connector.clone(),
-        tunnel(
-            &weak,
-            config.ca.clone(),
-            config.bypass,
-            config.rejections,
-            client_config,
-            recorder.clone(),
-        ),
-    );
-    // Requests for http:// URLs arrive whole instead of through a tunnel.
-    let plain_client = EasyHttpWebClient::connector_builder(weak.clone())
-        .with_custom_tcp_connector(connector)
+    // For requests that do not use the server connection of a tunnel.
+    let outside = EasyHttpWebClient::connector_builder(weak.clone())
+        .with_custom_tcp_connector(RequestConnector {
+            connector: connector.clone(),
+            client_config: client_config.clone(),
+        })
         .without_dns_connector()
         .without_proxy_support()
         .without_tls_support()
         .with_default_http_connector()
         .without_connection_pool()
         .build_client();
+    let web_socket = HttpUpgradeMitmRelayLayer::new(
+        weak.clone(),
+        HttpWebSocketRelayServiceRequestMatcher::new(RelayWebSocket::new(recorder.clone())),
+    );
+    let capture = CaptureLayer {
+        recorder: recorder.clone(),
+        rules: config.rules.clone(),
+        outside: None,
+    };
+    // For everything that arrives without a server connection of its own.
+    let alone = HttpServer::auto(weak.clone()).service(Arc::new(
+        (
+            ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+            MapResponseBodyLayer::new_boxed_streaming_body(),
+            RemoveRequestHeaderLayer::hop_by_hop(),
+            RemoveResponseHeaderLayer::hop_by_hop(),
+            capture.clone(),
+            web_socket.clone(),
+            ArcLayer::new(),
+        )
+            .into_layer(outside.clone()),
+    ));
+
+    let relay = HttpMitmRelay::new(weak.clone()).with_http_middleware((
+        ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+        MapResponseBodyLayer::new_boxed_streaming_body(),
+        CaptureLayer {
+            outside: Some(web_socket.clone().into_layer(outside.clone()).boxed()),
+            ..capture.clone()
+        },
+        web_socket,
+        ArcLayer::new(),
+    ));
+    let forward = |reason| Forward {
+        recorder: recorder.clone(),
+        reason,
+        io: IoForwardService::new(weak.clone()),
+    };
+    // What is inside a tunnel: TLS, then HTTP, then raw bytes.
+    let tunnelled = HttpPeekRouter::new(relay).with_fallback(forward(TunnelReason::NotHttp));
+    let tls = TlsIntercept {
+        terminate: Terminate {
+            ca: config.ca.clone(),
+            provider: client_config.crypto_provider().clone(),
+        },
+        client_config,
+        rejections: config.rejections.clone(),
+        rules: config.rules,
+        recorder: recorder.clone(),
+        inner: tunnelled.clone(),
+        alone: alone.clone(),
+    };
+    let connect = OpenTunnel {
+        connector,
+        bypass: config.bypass,
+        rejections: config.rejections,
+        alone: Arc::new(
+            ConsumeErrLayer::trace_as_debug()
+                .into_layer(TlsPeekRouter::new(TlsAlone(tls.clone())).with_fallback(alone)),
+        ),
+        tunnel: Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
+            forward: forward(TunnelReason::Bypassed),
+            inner: TlsPeekRouter::new(tls).with_fallback(tunnelled),
+        })),
+    };
+    // Requests for http:// URLs arrive whole instead of through a tunnel.
     let http = HttpServer::auto(weak.clone()).service(Arc::new(
         (
             UpgradeLayer::new(weak.clone(), MethodMatcher::CONNECT, connect),
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
             MapResponseBodyLayer::new_boxed_streaming_body(),
             LocalPageLayer(config.ca.clone()),
-            CaptureLayer(recorder.clone()),
+            capture,
             RemoveRequestHeaderLayer::hop_by_hop(),
             RemoveResponseHeaderLayer::hop_by_hop(),
         )
-            .into_layer(plain_client),
+            .into_layer(outside),
     ));
     let own = OwnConnections::default();
     scope.spawn_task(listener.serve(Accept {
@@ -235,50 +295,4 @@ fn client_config(
         }
     };
     Ok(builder.with_no_client_auth())
-}
-
-/// Handles the inside of a CONNECT tunnel: TLS, then HTTP, then raw bytes.
-fn tunnel<I, E>(
-    scope: &WeakScope,
-    ca: Arc<CertAuthority>,
-    bypass: Arc<HostList>,
-    rejections: Arc<Rejections>,
-    client_config: Arc<ClientConfig>,
-    recorder: Arc<dyn Recorder>,
-) -> impl Service<BridgeIo<I, E>, Output = (), Error = Infallible> + Clone
-where
-    I: Io + Unpin + ExtensionsRef,
-    E: Io + Unpin + ExtensionsRef,
-{
-    let web_socket = HttpUpgradeMitmRelayLayer::new(
-        scope.clone(),
-        HttpWebSocketRelayServiceRequestMatcher::new(RelayWebSocket::new(recorder.clone())),
-    );
-    let relay = HttpMitmRelay::new(scope.clone()).with_http_middleware((
-        ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-        MapResponseBodyLayer::new_boxed_streaming_body(),
-        CaptureLayer(recorder.clone()),
-        web_socket,
-        ArcLayer::new(),
-    ));
-    let forward = |reason| Forward {
-        recorder: recorder.clone(),
-        reason,
-        io: IoForwardService::new(scope.clone()),
-    };
-    let bypassed = forward(TunnelReason::Bypassed);
-    let http = HttpPeekRouter::new(relay).with_fallback(forward(TunnelReason::NotHttp));
-    let tls = TlsIntercept {
-        ca,
-        client_config,
-        rejections: rejections.clone(),
-        recorder,
-        inner: http.clone(),
-    };
-    Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
-        bypass,
-        rejections,
-        forward: bypassed,
-        inner: TlsPeekRouter::new(tls).with_fallback(http),
-    }))
 }
