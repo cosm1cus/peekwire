@@ -14,6 +14,10 @@ on:
         type: choice
         default: all
         options: [all, windows-latest, macos-latest, ubuntu-latest]
+      installers:
+        description: Build and try the installers instead
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +29,7 @@ env:
 
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: github.event_name == 'workflow_dispatch' && !inputs.installers || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +80,7 @@ jobs:
         run: cargo build --locked -p peekwire-desktop --features tauri/custom-protocol
       - name: Open the app and send a request through it
         shell: bash
-        run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh
+        run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh target/debug/peekwire
       - name: 100,000 rows in WebKitGTK
         if: matrix.os == 'ubuntu-latest'
         env:
@@ -93,10 +97,16 @@ jobs:
           path: smoke/window.png
           if-no-files-found: warn
 
+  installers:
+    if: github.event_name == 'workflow_dispatch' && inputs.installers
+    uses: ./.github/workflows/installers.yml
+    with:
+      os: ${{ inputs.os }}
+
   # Changes the settings of the whole computer, so it runs apart from the other tests.
   system:
     if: >-
-      github.event_name == 'workflow_dispatch' && inputs.os == 'all'
+      github.event_name == 'workflow_dispatch' && inputs.os == 'all' && !inputs.installers
       || github.event_name != 'workflow_dispatch' && !github.event.repository.private
     strategy:
       fail-fast: false

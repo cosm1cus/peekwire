@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Opens the real app, sends requests through it and takes a picture of the
-# screen. Changes no system settings.
+# Opens the app given as the first argument, sends requests through it, asks for
+# them like an AI client and takes a picture of the screen. Changes no system
+# settings.
 set -euo pipefail
 
 mkdir -p smoke
 export PEEKWIRE_DATA_DIR="$PWD/smoke/data"
-./target/debug/peekwire &
+mkdir -p "$PEEKWIRE_DATA_DIR"
+echo '{"ai":{"enabled":true,"port":9091,"hosts":["example.com"]}}' > "$PEEKWIRE_DATA_DIR/settings.json"
+"$1" &
 app=$!
 trap 'kill $app 2>/dev/null || true' EXIT
 
@@ -22,6 +25,20 @@ fi
 curl "${options[@]}" https://example.com/
 curl "${options[@]}" https://www.rust-lang.org/
 curl "${options[@]}" http://example.com/
+
+ask() {
+  curl -sS --fail http://127.0.0.1:9091/mcp \
+    -H "Authorization: Bearer $(cat "$PEEKWIRE_DATA_DIR/ai-token")" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}"
+}
+found="$(ask find_requests '{}')"
+echo "$found"
+grep -q 'example.com' <<< "$found"
+if grep -q 'rust-lang' <<< "$found"; then
+  echo 'a host that is not allowed was shown' >&2
+  exit 1
+fi
 sleep 5
 
 case "${RUNNER_OS:-}" in

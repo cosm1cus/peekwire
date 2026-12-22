@@ -1,0 +1,107 @@
+name: Installers
+
+# Builds what users download, installs it and starts the installed app.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: Only for this system
+        type: string
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON(inputs.os != 'all' && format('["{0}"]', inputs.os)
+          || '["windows-latest", "macos-latest", "ubuntu-latest"]') }}
+    # The oldest Ubuntu that has WebKitGTK 4.1, so that the packages work on older systems, too.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-22.04' || matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb imagemagick xdg-utils file
+      - name: Build
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          case "$RUNNER_OS" in
+            Windows) options=(--bundles nsis) ;;
+            macOS) options=(--bundles dmg --target universal-apple-darwin) ;;
+            Linux) options=(--bundles deb,appimage) ;;
+          esac
+          npm run tauri build -- --ci "${options[@]}" -- --locked
+          mkdir -p "$GITHUB_WORKSPACE/installers"
+          find "$GITHUB_WORKSPACE/target" -path '*/release/bundle/*' -type f \
+            \( -name '*-setup.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) \
+            -exec cp {} "$GITHUB_WORKSPACE/installers/" \;
+          ls -l "$GITHUB_WORKSPACE/installers"
+      - name: Install and use it
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              powershell -NoProfile -Command \
+                'Start-Process -Wait -FilePath (Get-Item installers\*-setup.exe).FullName -ArgumentList "/S"'
+              app="$(cygpath "$LOCALAPPDATA")/PeekWire/peekwire.exe"
+              ;;
+            macOS)
+              hdiutil attach -nobrowse -mountpoint /tmp/peekwire installers/*.dmg
+              cp -R /tmp/peekwire/PeekWire.app /Applications/
+              codesign --verify --strict /Applications/PeekWire.app
+              lipo -archs /Applications/PeekWire.app/Contents/MacOS/peekwire
+              app=/Applications/PeekWire.app/Contents/MacOS/peekwire
+              ;;
+            Linux)
+              sudo apt-get install -qy ./installers/*.deb
+              app="$(command -v peekwire)"
+              xvfb-run -s '-screen 0 1400x900x24' bash .github/smoke.sh "$app"
+              rm -r smoke/data
+              chmod +x installers/*.AppImage
+              app="$(echo "$PWD"/installers/*.AppImage)"
+              # Runners have no FUSE.
+              export APPIMAGE_EXTRACT_AND_RUN=1
+              xvfb-run -s '-screen 0 1400x900x24' bash .github/smoke.sh "$app"
+              exit
+              ;;
+          esac
+          bash .github/smoke.sh "$app"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ runner.os }}
+          path: installers/
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installed-${{ runner.os }}
+          path: smoke/window.png
+          if-no-files-found: warn
+          retention-days: 7

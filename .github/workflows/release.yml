@@ -1,0 +1,40 @@
+name: Release
+
+# A version tag builds the installers and puts them in a draft release.
+# A person reads it and publishes it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    uses: ./.github/workflows/installers.yml
+
+  draft:
+    needs: installers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: installers-*
+          path: installers
+          merge-multiple: true
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version"; exit 1; }
+          # The part of the changelog about this version.
+          awk -v start="## $version " '/^## / { on = index($0, start) == 1; next } on' \
+            CHANGELOG.md > notes.md
+          (cd installers && sha256sum -- * > SHA256SUMS)
+          [[ "$version" == *-* ]] && pre=--prerelease || pre=
+          gh release create "$TAG" --draft $pre --title "PeekWire $version" --notes-file notes.md installers/*
