@@ -8,7 +8,7 @@
 // opened and used. For public releases use CI: it builds on clean computers.
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +43,8 @@ async function buildHere(log) {
   const names = [[homedir(), "home"], [root, "peekwire"], [cargo, "cargo"]];
   const env = {
     ...process.env,
+    // Otherwise the Mac app is packed with the help of Finder, which asks for permission on its screen.
+    CI: "true",
     CARGO_ENCODED_RUSTFLAGS: names.map(([path, name]) => `--remap-path-prefix=${path}=/${name}`).join("\x1f"),
   };
   // C compilers write paths, too. Microsoft's has no documented option for that.
@@ -80,7 +82,7 @@ const builders = {
     if (!(await run("docker", image, { log }))) return false;
     const volumes = ["-v", "peekwire-installers:/work", "-v", `${out}:/out`];
     const script = `${BUILD} && cp target/installers/* /out/`;
-    return buildThere("docker", ["run", "--rm", "-i", ...volumes, "peekwire-installers", "bash", "-c", script], log);
+    return buildThere("docker", ["run", "--rm", "-i", "-e", "CARGO_BUILD_JOBS", ...volumes, "peekwire-installers", "bash", "-c", script], log);
   },
   async macos(log) {
     const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
@@ -103,8 +105,15 @@ const unknown = systems.find((name) => !builders[name]);
 if (unknown) throw new Error(`unknown system: ${unknown}`);
 if (systems.includes("macos") && !mac) throw new Error("set PEEKWIRE_MAC to reach a Mac");
 
-rmSync(out, { recursive: true, force: true });
+// Windows and Docker share this computer.
+if (systems.includes("windows") && systems.includes("linux")) {
+  process.env.CARGO_BUILD_JOBS ??= String(Math.max(2, availableParallelism() >> 1));
+}
 mkdirSync(out, { recursive: true });
+const kinds = { windows: /\.exe$/, linux: /\.(deb|AppImage)$/, macos: /\.dmg$/ };
+for (const file of readdirSync(out)) {
+  if (systems.some((name) => kinds[name].test(file))) rmSync(join(out, file));
+}
 mkdirSync(join(root, "target", "check"), { recursive: true });
 let failed = false;
 await Promise.all(
