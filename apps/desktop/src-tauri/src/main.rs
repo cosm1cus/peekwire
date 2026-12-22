@@ -37,7 +37,8 @@ fn open_window(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         }
         match window.build() {
             Ok(_) => return Ok(()),
-            Err(_) if tries < TRIES => {
+            Err(error) if tries < TRIES => {
+                eprintln!("PeekWire cannot open its window yet: {error}");
                 tries += 1;
                 thread::sleep(Duration::from_millis(250));
             }

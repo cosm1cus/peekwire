@@ -55,6 +55,9 @@ const child = start({
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}`,
 });
 
+const ended = [];
+child.on("exit", (...how) => ended.push(...how));
+
 const check = (name, passed, detail = "") => {
   console.log(passed ? "ok  " : "FAIL", name, passed ? "" : detail);
   if (!passed) process.exitCode = 1;
@@ -314,6 +317,7 @@ try {
   socket.close();
 } catch (error) {
   check("the scenario", false, error);
+  console.log(ended.length ? `the app ended with ${ended}` : "the app is still running");
   // Shows system dialogs, too.
   if (flags.includes("--ci")) {
     execFileSync("powershell", ["-NoProfile", "-Command", `
