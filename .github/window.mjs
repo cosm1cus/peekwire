@@ -40,13 +40,18 @@ const origin = http.createServer((request, response) => {
 });
 await new Promise((ready) => origin.listen(ORIGIN, "127.0.0.1", ready));
 
-const child = spawn(resolve(app), {
-  env: {
-    ...process.env,
-    PEEKWIRE_DATA_DIR: data,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}`,
-  },
-  stdio: "inherit",
+const start = (more = {}) =>
+  spawn(resolve(app), {
+    env: { ...process.env, PEEKWIRE_DATA_DIR: data, ...more },
+    stdio: "inherit",
+  });
+// The first copy crashes. The next one has to open although WebView2 is still ending.
+const first = start();
+await sleep(6000);
+first.kill();
+await new Promise((ended) => (first.exitCode ?? first.signalCode) === null ? first.once("exit", ended) : ended());
+const child = start({
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}`,
 });
 
 const check = (name, passed, detail = "") => {

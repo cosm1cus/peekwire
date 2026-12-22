@@ -6,9 +6,16 @@ mod files;
 mod session;
 mod settings;
 
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    env,
+    path::{self, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 
-use tauri::{Manager, RunEvent};
+use tauri::{App, Manager, RunEvent, WebviewWindowBuilder};
 
 use crate::session::Session;
 
@@ -16,6 +23,28 @@ use crate::session::Session;
 const GUARD_ARG: &str = "--restore-proxy-after-exit";
 /// Replaces the usual data folder, for tests and for running a second copy.
 const DATA_DIR_VAR: &str = "PEEKWIRE_DATA_DIR";
+
+/// Right after a crash, WebView2 may still be ending and refuses to start again
+/// (`0x800700AA`, "the requested resource is in use"). So this is tried for a while.
+fn open_window(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+    const TRIES: usize = 40;
+    let config = &app.config().app.windows[0];
+    let mut tries = 1;
+    loop {
+        let mut window = WebviewWindowBuilder::from_config(app, config)?;
+        if let Some(dir) = env::var_os(DATA_DIR_VAR) {
+            window = window.data_directory(path::absolute(dir)?.join("webview"));
+        }
+        match window.build() {
+            Ok(_) => return Ok(()),
+            Err(_) if tries < TRIES => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -52,8 +81,9 @@ fn main() -> ExitCode {
             });
             let trust = session.clone();
             // Skipping hosts that refuse the certificate depends on this.
-            std::thread::spawn(move || trust.trust());
+            thread::spawn(move || trust.trust());
             app.manage(session);
+            open_window(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
