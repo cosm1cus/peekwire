@@ -3,7 +3,7 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -127,7 +127,7 @@ impl Session {
     /// Show this certificate to servers that ask for one.
     pub fn add_certificate(
         &self,
-        path: &PathBuf,
+        path: &Path,
         password: &str,
         hosts: String,
     ) -> Result<(), String> {

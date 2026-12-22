@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Phones and other devices: scan a code, and a page on the phone shows how to connect it. Each device
+  needs your permission.
+- GraphQL requests show their operation, and gRPC, Protobuf and server-sent events are shown message
+  by message. With your `.proto` files, Protobuf becomes readable JSON.
+- Failures that GraphQL and gRPC report with status 200 are marked in the list.
+- HTTP trailers are recorded, shown and saved.
+- Apps can also use the proxy with SOCKS5.
+- Go through another HTTP or SOCKS5 proxy, with exceptions.
+- Reverse proxy: ports that stand in for a server.
+- Client certificates for servers that ask for them.
+- AI clients see operations, gRPC messages and trailers, without secrets.
+
 ## 0.2.0 (2026-12-22)
 
 - Rules that change traffic: Allow, Block, Map Remote, Map Local, No Caching, Rewrite, Script,

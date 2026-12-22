@@ -38,7 +38,7 @@ pub struct Device {
 ///
 /// A device is let in by the secret in the QR code, or by the user.
 pub struct Devices {
-    key: String,
+    key: Mutex<String>,
     known: Mutex<Vec<Device>>,
 }
 
@@ -50,18 +50,16 @@ impl Default for Devices {
 
 impl Devices {
     pub fn new() -> Self {
-        let mut random = [0; KEY_LENGTH];
-        aws_lc_rs::rand::fill(&mut random).expect("the system has no random numbers");
-        let key = random.map(|byte| KEY_LETTERS[usize::from(byte) % KEY_LETTERS.len()] as char);
         Self {
-            key: key.iter().collect(),
+            key: Mutex::new(new_key()),
             known: Mutex::default(),
         }
     }
 
     /// The secret. Opening `/<key>` on the proxy lets a device in.
-    pub fn key(&self) -> &str {
-        &self.key
+    pub fn key(&self) -> String {
+        let key = self.key.lock().unwrap_or_else(PoisonError::into_inner);
+        key.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Device>> {
@@ -77,8 +75,10 @@ impl Devices {
         self.change(address, |device| device.allowed = true);
     }
 
-    /// Lock a device out again.
+    /// Lock a device out again. The secret changes, because this device may
+    /// know it. Others that are allowed stay so.
     pub fn forget(&self, address: IpAddr) {
+        *self.key.lock().unwrap_or_else(PoisonError::into_inner) = new_key();
         self.lock().retain(|device| device.address != address);
     }
 
@@ -145,7 +145,7 @@ impl Devices {
         if peer.local {
             return;
         }
-        let is_right = key == self.key;
+        let is_right = key == self.key();
         self.change(peer.address, |device| {
             device.allowed |= is_right;
             device.trusts |= secure;
@@ -154,6 +154,13 @@ impl Devices {
             }
         });
     }
+}
+
+fn new_key() -> String {
+    let mut random = [0; KEY_LENGTH];
+    aws_lc_rs::rand::fill(&mut random).expect("the system has no random numbers");
+    let key = random.map(|byte| KEY_LETTERS[usize::from(byte) % KEY_LETTERS.len()] as char);
+    key.iter().collect()
 }
 
 /// The kind of device, from the `User-Agent` of its browser.
@@ -254,7 +261,7 @@ mod tests {
         assert!(!devices.admits(peer(2)));
         devices.visited(peer(2), "wrong", "Mozilla/5.0 (iPhone; CPU)", false);
         assert!(!devices.admits(peer(2)));
-        devices.visited(peer(2), devices.key(), "Mozilla/5.0 (iPhone; CPU)", false);
+        devices.visited(peer(2), &devices.key(), "Mozilla/5.0 (iPhone; CPU)", false);
         assert!(devices.admits(peer(2)));
         let device = &devices.list()[0];
         assert_eq!(device.name.as_deref(), Some("iPhone"));
@@ -267,8 +274,11 @@ mod tests {
         assert!(!devices.admits(peer(3)));
         devices.allow(peer(3).address);
         assert!(devices.admits(peer(3)));
+        let old_key = devices.key();
         devices.forget(peer(3).address);
-        assert!(!devices.admits(peer(3)));
+        devices.visited(peer(3), &old_key, "", false);
+        assert!(!devices.admits(peer(3)), "the old link is of no use");
+        assert!(devices.admits(peer(2)));
     }
 
     #[test]

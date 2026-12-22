@@ -125,7 +125,7 @@ impl LocalPageLayer {
                 "application/x-x509-ca-cert",
                 self.ca.cert_pem().to_owned(),
             ),
-            _ if path == "/" || path[1..] == *self.devices.key() => (
+            _ if path == "/" || path.strip_prefix('/') == Some(&self.devices.key()) => (
                 StatusCode::OK,
                 "text/html; charset=utf-8",
                 self.page(req, &path[1..]),

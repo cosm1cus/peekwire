@@ -44,6 +44,8 @@ function shell(name, command, { env = {}, input } = {}) {
       env: { ...process.env, ...env },
       stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
     });
+    // The other computer may go away. How the command ends tells about that.
+    child.stdin?.on("error", () => {});
     input?.pipe(child.stdin);
     let text = "";
     for (const stream of [child.stdout, child.stderr]) {

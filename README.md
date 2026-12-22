@@ -13,15 +13,18 @@
 </p>
 
 **Status: early.** You can watch traffic, change it with rules, send requests again, save it and let
-an AI assistant work with it. gRPC, phones and a command line come next.
+an AI assistant work with it, also from phones and with gRPC and GraphQL. A command line comes next.
 See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian).
 
 ## What works
 
-- Decrypts HTTPS, HTTP/1.1, HTTP/2 and WebSocket traffic.
+- Decrypts HTTPS, HTTP/1.1, HTTP/2 and WebSocket traffic, through an HTTP or SOCKS5 proxy on one port.
+- Reads GraphQL, gRPC, Protobuf and server-sent events, and marks failures that hide behind status 200.
+- Shows the traffic of [phones](#phones) and other devices on your network.
 - Turns the system proxy on, and back to what it was when you close the app or it crashes.
 - Shows which app sent each request, and where its time went: DNS, connect, TLS, waiting.
 - Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
+  `op:` looks at the GraphQL operation.
 - Shows content as formatted JSON, highlighted text, an image or hex.
 - Sends a request again, as it was or edited, and copies it as a cURL command.
 - Saves and opens sessions and HAR files. Tokens, cookies and passwords are hidden unless you choose
@@ -33,7 +36,30 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
   send requests, over [MCP](#let-your-ai-work-with-the-traffic).
 
 Its certificate is made on your computer, and the key stays there. The proxy only accepts
-connections from the same computer.
+connections from the same computer until you turn on **Phones**, and then only from devices that you
+let in.
+
+## Phones
+
+Open **Phones**, turn it on and scan the code with the phone. The page that opens lets the phone in
+and shows the steps for iPhone or Android: set the proxy, install the certificate, check that it
+works. The computer and the phone have to be in the same network, and the firewall of the computer
+has to let PeekWire through.
+
+On Android, apps accept the certificate only if their developer allows certificates that the user
+installed. Browsers do. Turn the proxy off in the Wi-Fi settings of the phone when you are done, or
+it has no internet while PeekWire is closed.
+
+## Protocols and connections
+
+- **gRPC and Protobuf.** Add your `.proto` files under **Settings, Protobuf**, and messages appear as
+  JSON with their names. Without them, you see the numbers of the fields and their values.
+- **Upstream proxy.** If your network reaches the internet through a proxy, enter it under
+  **Settings, Connections**. HTTP and SOCKS5 work, with or without a password.
+- **Reverse proxy.** For an app that cannot use a proxy: a port on this computer that stands in for a
+  server. Point the app at `http://localhost:<port>`.
+- **Client certificates.** If a server wants one (mTLS), add the `.p12`, `.pfx` or `.pem` file and
+  the host it is for.
 
 ## Rules
 
