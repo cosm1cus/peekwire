@@ -13,7 +13,8 @@ on:
         description: Only lint and test on this system
         type: choice
         default: all
-        options: [all, windows-latest, macos-latest, ubuntu-latest]
+        # Intel, for when GitHub has no other free Macs.
+        options: [all, windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
       installers:
         description: Build and try the installers instead
         type: boolean
