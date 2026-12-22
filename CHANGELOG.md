@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1 (2026-12-22)
+
+The first version with a window. There are no installers yet.
 
 - Desktop app: a live list of requests with filters, headers, content and WebSocket messages.
 - Shows the app behind each request and the time of each phase.

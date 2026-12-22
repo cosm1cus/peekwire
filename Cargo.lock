@@ -3178,7 +3178,7 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "peekwire-desktop"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "peekwire-engine",
  "peekwire-platform",
@@ -3194,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-engine"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-platform"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "aws-lc-rs",
  "netstat2",
@@ -3235,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-store"
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "brotli",
  "bytes",
