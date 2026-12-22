@@ -52,7 +52,26 @@ const MEASURE = `
       await wait(10);
       latest = Math.max(latest, performance.now() - start - 10);
     }
+    // Temporary: what makes the first search slow?
+    const flows = Array.from({ length: 100_000 }, (_, id) => ({
+      id, url: "https://api.shop.example/v2/products?page=" + id, method: "GET", app: "Chrome",
+    }));
+    const time = (work) => {
+      const start = performance.now();
+      work();
+      return Math.round(performance.now() - start);
+    };
+    const cache = new WeakMap();
+    const text = (flow) => [flow.method, flow.url, flow.app].join(" ").toLowerCase();
+    const parts = {
+      join: time(() => flows.filter((flow) => text(flow).includes("cart"))),
+      weakMap: time(() => flows.forEach((flow) => cache.set(flow, "x"))),
+      weakMapWithText: time(() => flows.forEach((flow) => cache.set(flow, text(flow)))),
+      fields: time(() => flows.filter((f) => f.url.toLowerCase().includes("cart"))),
+    };
     done({
+      parts,
+      typeEach: type.map(Math.round),
       rows: document.querySelector(".count").textContent,
       scroll: median(scroll),
       typeWorst: Math.max(...type),

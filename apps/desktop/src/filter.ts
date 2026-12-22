@@ -55,7 +55,7 @@ export function compile(query: Query): Test {
 function compileTerm(term: string): Test | null {
   const [, field, value] = /^(status|method|host|path|app|type):(.*)$/.exec(term) ?? [];
   if (field === undefined || value === undefined) {
-    return term === "" ? null : (f) => searchText(f).includes(term);
+    return term === "" ? null : (f) => rowIncludes(f, term);
   }
   // Still being typed.
   if (value === "") return null;
@@ -80,18 +80,17 @@ function statusMatches(status: number | null, value: string): boolean {
   return status !== null && String(status).startsWith(value.replace(/x+$/, ""));
 }
 
-const searchTexts = new WeakMap<Summary, string>();
-
-/** Remembered, because every row is searched again at every key press. */
-function searchText(flow: Summary): string {
-  let text = searchTexts.get(flow);
-  if (text === undefined) {
-    text = [flow.method, flow.url, flow.status, flow.app, flow.mime, flow.error]
-      .join(" ")
-      .toLowerCase();
-    searchTexts.set(flow, text);
-  }
-  return text;
+/** Terms contain no spaces, so a match never spans two columns. */
+function rowIncludes(flow: Summary, term: string): boolean {
+  const has = (text: string | null) => text !== null && text.toLowerCase().includes(term);
+  return (
+    has(flow.url) ||
+    has(flow.method) ||
+    has(flow.app) ||
+    has(flow.mime) ||
+    has(flow.error) ||
+    (flow.status !== null && String(flow.status).includes(term))
+  );
 }
 
 /** Everything after the host. Tunnels have only an address. */
