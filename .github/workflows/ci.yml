@@ -83,7 +83,12 @@ jobs:
         run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh target/debug/peekwire
       - name: Use the window like a person
         if: matrix.os == 'windows-latest'
-        run: node .github/window.mjs target/debug/peekwire.exe smoke/walk --ci
+        # Runners are administrators, for whom WebView2 ignores its environment variables.
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name peekwire.exe -Value '--remote-debugging-port=9333'
+          node .github/window.mjs target/debug/peekwire.exe smoke/walk --ci
       - name: 100,000 rows in WebKitGTK
         if: matrix.os == 'ubuntu-latest'
         env:
