@@ -70,10 +70,11 @@ async function buildThere(command, args, log) {
   return await run(command, args, { stdin: pack.stdout, log });
 }
 
-// The sources are replaced, and what was built stays for the next time.
+// The sources are replaced, and what was built stays for the next time. With the
+// time of the commit (no -m), cargo could take a changed file for built.
 const BUILD =
   "find . -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} + && rm -rf target/installers && " +
-  "tar -xf - && node scripts/installers.mjs --inner";
+  "tar -xmf - && node scripts/installers.mjs --inner";
 
 const builders = {
   windows: buildHere,
