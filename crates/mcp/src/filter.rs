@@ -3,6 +3,8 @@ use peekwire_store::{Flow, FlowKind, secret};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+use crate::view::{Shown, text as shown};
+
 /// Bodies are searched up to this size.
 const MAX_SEARCHED: usize = 1024 * 1024;
 
@@ -109,8 +111,10 @@ pub(crate) fn contains_text(hidden: &Flow, text: &str) -> bool {
                 return true;
             }
         }
-        let content = hidden.raw_content(direction).decode(MAX_SEARCHED);
-        if has(&String::from_utf8_lossy(&content.data), &text) {
+        // What is shown as binary is not searched either.
+        if let Shown::Text(content) = shown(hidden, direction, MAX_SEARCHED)
+            && has(&content, &text)
+        {
             return true;
         }
     }

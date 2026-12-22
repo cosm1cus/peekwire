@@ -7,7 +7,7 @@ use peekwire_store::{BodyState, ContentNote, Flow, FlowKind, Message, header};
 use serde_json::{Map, Value, json};
 
 /// Of a decoded body, for working with it.
-const MAX_CONTENT: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_CONTENT: usize = 8 * 1024 * 1024;
 const MAX_URL: usize = 400;
 const MAX_HEADER: usize = 300;
 const MAX_PREVIEW: usize = 1_500;
@@ -96,7 +96,7 @@ pub(crate) enum Shown {
 }
 
 /// The text of a body whose secrets are hidden.
-pub(crate) fn text(flow: &Flow, direction: Direction) -> Shown {
+pub(crate) fn text(flow: &Flow, direction: Direction, limit: usize) -> Shown {
     let body = flow.body(direction);
     if body.data().is_empty() {
         return Shown::None(match body.size {
@@ -104,7 +104,7 @@ pub(crate) fn text(flow: &Flow, direction: Direction) -> Shown {
             _ => "not kept",
         });
     }
-    let content = flow.raw_content(direction).decode(MAX_CONTENT);
+    let content = flow.raw_content(direction).decode(limit);
     if content.note == ContentNote::Encoded {
         return Shown::Binary;
     }
@@ -132,7 +132,7 @@ fn body(flow: &Flow, direction: Direction) -> Value {
     if body.state == BodyState::Broken {
         out["broken_off"] = "the connection ended before the body did".into();
     }
-    match text(flow, direction) {
+    match text(flow, direction, MAX_CONTENT) {
         Shown::None(why) => out["content"] = why.into(),
         Shown::Binary => out["content"] = "binary".into(),
         Shown::Text(text) => {

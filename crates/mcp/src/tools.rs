@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::{
     explain::{explain, same_place},
     filter::{Filter, contains_text, failed},
-    view::{Shown, cut, detail, row, text},
+    view::{MAX_CONTENT, Shown, cut, detail, row, text},
 };
 
 const DEFAULT_ROWS: usize = 20;
@@ -85,6 +85,14 @@ impl Access {
 
     fn is_visible(&self, flow: &Flow) -> bool {
         self.hosts.contains(&flow.host)
+    }
+
+    fn last_visible(&self) -> Option<u64> {
+        let is_visible = |id: &u64| self.store.read(*id, |flow| self.is_visible(flow));
+        let ids = self.store.ids();
+        ids.into_iter()
+            .rev()
+            .find(|id| is_visible(id) == Some(true))
     }
 }
 
@@ -162,11 +170,9 @@ impl Tools {
         self.blocking(|access| {
             let mut hosts: BTreeMap<String, Counts> = BTreeMap::new();
             let mut apps: BTreeMap<String, usize> = BTreeMap::new();
-            let mut not_allowed = 0;
             for id in access.store.ids() {
                 access.store.read(id, |flow| {
                     if !access.is_visible(flow) {
-                        not_allowed += 1;
                         return;
                     }
                     let counts = hosts.entry(flow.host.clone()).or_default();
@@ -191,14 +197,15 @@ impl Tools {
                     row
                 })
                 .collect();
+            let is_empty = hosts.is_empty();
             let mut out = json!({
                 "recording": !access.store.is_paused(),
                 "proxy": (access.state)(),
                 "hosts": hosts,
                 "applications": apps,
             });
-            if not_allowed > 0 {
-                out["requests_to_hosts_not_allowed_by_the_user"] = not_allowed.into();
+            if is_empty {
+                out["note"] = nothing_visible(&access).into();
             }
             reply(&out)
         })
@@ -214,7 +221,9 @@ impl Tools {
             find.filter.check()?;
             let limit = find.limit.unwrap_or(DEFAULT_ROWS).clamp(1, MAX_ROWS);
             let (mut rows, mut matching, mut searched) = (Vec::new(), 0, 0);
-            let (mut not_allowed, mut stopped) = (0, false);
+            let mut stopped = false;
+            // Ids of other hosts would tell how busy those are.
+            let last_id = access.last_visible();
             let ids = access.store.ids();
             for id in ids.iter().rev() {
                 if find.after_id.is_some_and(|after| *id <= after) {
@@ -222,7 +231,6 @@ impl Tools {
                 }
                 let flow = access.store.read(*id, |flow| {
                     if !access.is_visible(flow) {
-                        not_allowed += 1;
                         return None;
                     }
                     if !find.filter.matches_quickly(flow) {
@@ -251,7 +259,7 @@ impl Tools {
             let mut out = json!({
                 "requests": rows,
                 "matching": matching,
-                "last_id": ids.last(),
+                "last_id": last_id,
             });
             if stopped {
                 out["note"] =
@@ -259,7 +267,11 @@ impl Tools {
                         .into();
             }
             if rows.is_empty() {
-                out["note"] = nothing_found(&access, ids.is_empty(), not_allowed).into();
+                out["note"] = match last_id {
+                    Some(_) => format!("Nothing found. Try fewer conditions. {NOT_SHOWN}"),
+                    None => nothing_visible(&access),
+                }
+                .into();
             }
             reply(&out)
         })
@@ -286,7 +298,7 @@ impl Tools {
                 Side::Request => Direction::ToServer,
                 Side::Response => Direction::ToClient,
             };
-            let mut text = match text(&flow, direction) {
+            let mut text = match text(&flow, direction, MAX_CONTENT) {
                 Shown::Text(text) => text,
                 Shown::Binary => return Err("this body is binary".to_owned()),
                 Shown::None(why) => return Err(format!("this body is {why}")),
@@ -322,7 +334,7 @@ impl Tools {
             .unwrap_or(DEFAULT_WAIT)
             .clamp(1, MAX_WAIT);
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        let newest = || self.0.store.ids().last().copied().unwrap_or(0);
+        let newest = || self.0.last_visible().unwrap_or(0);
         let after = wait.after_id.unwrap_or_else(newest);
         let search = Arc::new(Mutex::new(Search {
             filter: wait.filter,
@@ -448,22 +460,17 @@ impl Search {
     }
 }
 
-fn nothing_found(access: &Access, is_empty: bool, not_allowed: usize) -> String {
-    if not_allowed > 0 {
-        return format!(
-            "Nothing found. {not_allowed} requests are not visible, because the user has not allowed their hosts. If you expected something, ask the user to allow the host in PeekWire under AI access."
-        );
-    }
-    if !is_empty {
-        return "Nothing found. Try fewer conditions.".to_owned();
-    }
+/// Always the same, so that it says nothing about what was recorded.
+const NOT_SHOWN: &str = "Requests to hosts that the user has not allowed are never shown or counted. If you expected something, ask the user to allow its host in PeekWire under AI access.";
+
+fn nothing_visible(access: &Access) -> String {
     let state = (access.state)();
     match state.address {
         None => "The PeekWire proxy is not running.".to_owned(),
         Some(address) if !state.is_system_proxy => format!(
-            "Nothing was recorded yet. PeekWire is not the system proxy, so only applications that are set up to use {address} as their proxy are recorded."
+            "Nothing to show yet. PeekWire is not the system proxy, so only applications that are set up to use {address} as their proxy are recorded. {NOT_SHOWN}"
         ),
-        Some(_) => "Nothing was recorded yet.".to_owned(),
+        Some(_) => format!("Nothing to show yet. {NOT_SHOWN}"),
     }
 }
 

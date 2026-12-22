@@ -30,6 +30,8 @@ const FORMAT: &str = "peekwire-session";
 /// Protect against absurd lengths in a damaged file.
 const MAX_FIRST_LINE: u64 = 4096;
 const MAX_JSON: u64 = 512 * 1024 * 1024;
+/// As much as a HAR file can bring. A few bytes can claim, and even hold, far more.
+const MAX_BODY: u64 = 256 * 1024 * 1024;
 const COMPRESSION: i32 = 3;
 
 #[derive(Debug, thiserror::Error)]
@@ -214,6 +216,9 @@ fn read_flow(from: &mut impl Read) -> io::Result<Flow> {
         }
     };
     let record: Record = serde_json::from_slice(&take(length)?)?;
+    if record.request_body.kept.max(record.response_body.kept) > MAX_BODY {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let request = take(record.request_body.kept)?;
     let response = take(record.response_body.kept)?;
     Ok(record.into_flow(request, response))

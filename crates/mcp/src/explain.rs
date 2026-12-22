@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     filter::failed,
-    view::{Shown, cut, detail, text, tunnel_reason},
+    view::{MAX_CONTENT, Shown, cut, detail, text, tunnel_reason},
 };
 
 /// Slower answers are worth a remark.
@@ -89,7 +89,7 @@ fn findings(flow: &Flow) -> Vec<String> {
         found.push("The response broke off before its end.".to_owned());
     }
     if flow.status.is_some_and(|status| status >= 400)
-        && let Shown::Text(text) = text(flow, Direction::ToClient)
+        && let Shown::Text(text) = text(flow, Direction::ToClient, MAX_CONTENT)
         && let Some(message) = error_message(&text)
     {
         found.push(format!("The server says: {}", cut(&message, 500)));
@@ -221,8 +221,8 @@ fn differences(flow: &Flow, success: &Flow) -> Vec<String> {
         ));
     }
     if let (Shown::Text(now), Shown::Text(before)) = (
-        text(flow, Direction::ToServer),
-        text(success, Direction::ToServer),
+        text(flow, Direction::ToServer, MAX_CONTENT),
+        text(success, Direction::ToServer, MAX_CONTENT),
     ) && let (Ok(now), Ok(before)) = (
         serde_json::from_str::<Value>(&now),
         serde_json::from_str::<Value>(&before),

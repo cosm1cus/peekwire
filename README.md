@@ -45,7 +45,7 @@ claude mcp add --transport http peekwire http://127.0.0.1:9091/mcp --header "Aut
 Then ask: *which of my requests failed, and why?*
 
 It is off until you turn it on, needs a token and answers only on this computer. An assistant can
-read and wait for requests, but not send or change them. It sees no host that you did not choose.
+read and wait for requests, but not send or change them. It sees no request to a host that you did not choose.
 Cookies, and tokens and passwords that PeekWire recognises by their names, are replaced with
 `HIDDEN`. The window lists everything it asked for. What it reads usually goes to its provider.
 

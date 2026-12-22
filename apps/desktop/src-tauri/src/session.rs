@@ -49,6 +49,8 @@ pub struct Session {
     ai_hosts: Arc<HostList>,
     ai_log: Mutex<VecDeque<Action>>,
     trusted: AtomicBool,
+    /// Held while the settings are written.
+    saving: Mutex<()>,
     system_proxy: SystemProxy,
     inner: Mutex<Inner>,
 }
@@ -84,6 +86,7 @@ impl Session {
             ai_hosts,
             ai_log: Mutex::default(),
             trusted: AtomicBool::new(false),
+            saving: Mutex::default(),
             system_proxy,
             inner: Mutex::new(Inner {
                 settings,
@@ -135,8 +138,9 @@ impl Session {
             if let Event::HostRejected { .. } = event
                 && let Some(session) = session.upgrade()
             {
-                // Forgetting it costs a few failed connections next time.
-                let _ = session.save_rejections();
+                // Not here, where traffic would wait for the disk. Forgetting it
+                // costs a few failed connections next time.
+                std::thread::spawn(move || session.save_rejections());
             }
             if let Event::ClientConnected {
                 client,
@@ -204,8 +208,10 @@ impl Session {
     }
 
     fn save_rejections(&self) -> Result<(), String> {
-        let rejected = self.rejections.list();
-        self.lock().settings.rejected = rejected.iter().map(Into::into).collect();
+        {
+            let mut inner = self.lock();
+            inner.settings.rejected = self.rejections.list().iter().map(Into::into).collect();
+        }
         self.save()
     }
 
@@ -222,8 +228,9 @@ impl Session {
     /// Start, change or stop the server for AI clients.
     pub async fn set_ai(self: &Arc<Self>, ai: AiSettings) -> Result<(), String> {
         self.lock().settings.ai = ai;
-        self.save()?;
+        // Even if they cannot be saved: switching off must work.
         self.start_ai().await;
+        self.save()?;
         match &self.lock().ai {
             Some(Err(error)) => Err(error.clone()),
             _ => Ok(()),
@@ -309,6 +316,8 @@ impl Session {
     }
 
     fn save(&self) -> Result<(), String> {
+        // An older copy must not be written last.
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         self.settings()
             .save(&self.dir)
             .map_err(|error| format!("cannot save the settings: {error}"))

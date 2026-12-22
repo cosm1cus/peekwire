@@ -36,18 +36,30 @@ const SECRET_PARTS: [&str; 20] = [
     "xsrf",
 ];
 /// Whole names that are too short to look for inside others.
-const SECRET_NAMES: [&str; 10] = [
-    "auth", "otp", "pass", "pin", "pwd", "session", "sid", "sig", "ssid", "xauth",
+const SECRET_NAMES: [&str; 12] = [
+    "auth", "cvc", "cvv", "otp", "pass", "pin", "pwd", "session", "sid", "sig", "ssid", "xauth",
 ];
+/// Secret even as numbers, which are counts under most other names.
+const SECRET_NUMBERS: [&str; 6] = ["cvc", "cvv", "otp", "pass", "pin", "pwd"];
+const SECRET_NUMBER_PARTS: [&str; 3] = ["passcode", "passwd", "password"];
 /// Only in addresses and forms. Elsewhere, these are ordinary words.
 const SECRET_PARAMETERS: [&str; 2] = ["code", "key"];
 
-fn is_secret(name: &str) -> bool {
-    let name: String = name
-        .chars()
+fn normal(name: &str) -> String {
+    name.chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
-        .collect();
+        .collect()
+}
+
+fn is_secret_number(name: &str) -> bool {
+    let name = normal(name);
+    SECRET_NUMBERS.contains(&name.as_str())
+        || SECRET_NUMBER_PARTS.iter().any(|part| name.contains(part))
+}
+
+fn is_secret(name: &str) -> bool {
+    let name = normal(name);
     SECRET_NAMES.contains(&name.as_str()) || SECRET_PARTS.iter().any(|part| name.contains(part))
 }
 
@@ -66,8 +78,13 @@ pub fn hide(flow: &mut Flow) {
     flow.request_headers = hide_headers(&flow.request_headers);
     flow.response_headers = hide_headers(&flow.response_headers);
     for message in &mut flow.messages {
-        if let Payload::Text(text) = &mut message.payload {
-            *text = hide_text(text, "");
+        match &mut message.payload {
+            Payload::Text(text) => *text = hide_text(text, ""),
+            Payload::Binary(data) => {
+                if let Some(hidden) = hide_data(data, "") {
+                    *data = hidden.into();
+                }
+            }
         }
     }
 }
@@ -79,16 +96,10 @@ fn hide_body(flow: &mut Flow, direction: Direction, kind: &str) {
     let data = match content.note {
         // Nobody can tell what is in there.
         ContentNote::Encoded => Vec::new(),
-        _ => match std::str::from_utf8(&content.data) {
-            Ok(text) => {
-                let hidden = hide_text(text, kind);
-                if !missing && hidden == text {
-                    return;
-                }
-                hidden.into_bytes()
-            }
-            Err(_) if missing => content.data,
-            Err(_) => return,
+        _ => match hide_data(&content.data, kind) {
+            Some(hidden) => hidden,
+            None if missing => content.data,
+            None => return,
         },
     };
     *body = Body {
@@ -97,6 +108,32 @@ fn hide_body(flow: &mut Flow, direction: Direction, kind: &str) {
         missing,
         ..std::mem::take(body)
     };
+}
+
+/// Hide secrets in text or in data that has some text in it, such as an upload
+/// with a password next to a picture. `None` if there is nothing to hide.
+fn hide_data(data: &[u8], kind: &str) -> Option<Vec<u8>> {
+    let text = match std::str::from_utf8(data) {
+        Ok(text) => Some(text),
+        // Still on its way, or cut off, in the middle of a character.
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&data[..error.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    };
+    if let Some(text) = text {
+        let hidden = hide_text(text, kind);
+        return (hidden != text).then(|| hidden.into_bytes());
+    }
+    // One character for each byte. All names and marks that matter are ASCII.
+    let text: String = data.iter().map(|byte| char::from(*byte)).collect();
+    let hidden = hide_text(&text, kind);
+    if hidden == text {
+        return None;
+    }
+    // Where that is not reversible, nothing is better than a secret.
+    let bytes: Result<Vec<u8>, _> = hidden.chars().map(u8::try_from).collect();
+    Some(bytes.unwrap_or_default())
 }
 
 pub fn hide_headers(headers: &[Header]) -> Vec<Header> {
@@ -142,7 +179,7 @@ fn hide_header(name: &str, value: &str) -> String {
         | "vary"
         | "www-authenticate" => value.to_owned(),
         _ if is_secret(name) => HIDDEN.to_owned(),
-        _ => hide_tokens(&hide_url(value)),
+        _ => hide_url(&hide_parameters(value)),
     }
 }
 
@@ -153,7 +190,7 @@ fn hide_cookie(cookie: &str) -> String {
     }
 }
 
-/// Hide the password and secret parameters of an address.
+/// Hide the password, secret parameters and tokens of an address.
 pub fn hide_url(url: &str) -> String {
     let (before, fragment) = match url.split_once('#') {
         Some((before, fragment)) => (before, Some(fragment)),
@@ -182,7 +219,8 @@ pub fn hide_url(url: &str) -> String {
         // Some sign-in pages return tokens here.
         out.push_str(&hide_form(fragment));
     }
-    out
+    // Finds `;jsessionid=` in the path.
+    hide_tokens(&hide_parameters(&out))
 }
 
 /// Hide secret values in `a=b&c=d`.
@@ -201,32 +239,87 @@ fn hide_form(form: &str) -> String {
     form.split('&').map(hide).collect::<Vec<_>>().join("&")
 }
 
-/// Hide secret values in the text of a body or message.
+/// Hide secret values in the text of a body or message. What the text looks
+/// like counts, because its declared type is often wrong.
 pub fn hide_text(text: &str, content_type: &str) -> String {
     let kind = content_type.to_ascii_lowercase();
-    if kind.contains("x-www-form-urlencoded") {
-        return hide_tokens(&hide_form(text));
+    let mut hidden = kind
+        .contains("multipart/")
+        .then(|| hide_multipart(text))
+        .flatten()
+        .unwrap_or_else(|| hide_json(text));
+    if is_form(text) {
+        hidden = hide_form(&hidden);
     }
-    if kind.contains("multipart/") {
-        return hide_tokens(&hide_multipart(text));
-    }
-    hide_tokens(&hide_json(text))
+    hide_tokens(&hide_parameters(&hidden))
 }
 
-fn hide_multipart(text: &str) -> String {
-    let Some(boundary) = text.lines().next().filter(|line| line.starts_with("--")) else {
-        return text.to_owned();
-    };
+/// Whether text looks like `a=b&c=d`.
+fn is_form(text: &str) -> bool {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || "_-.+%[]$*".contains(c);
+    text.split_once('=')
+        .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(is_name))
+        && !text.trim_end().contains(char::is_whitespace)
+}
+
+/// `None` if the text has no parts.
+fn hide_multipart(text: &str) -> Option<String> {
+    let boundary = text.lines().next().filter(|line| line.starts_with("--"))?;
     let hide = |part: &str| {
         let head_end = part.find("\r\n\r\n")?;
-        let head = &part[..head_end];
-        let name = head.split("name=\"").nth(1)?.split('"').next()?;
-        is_secret(name).then(|| format!("{head}\r\n\r\n{HIDDEN}\r\n"))
+        let (head, content) = part.split_at(head_end + 4);
+        let name = head
+            .split([';', '\r', '\n'])
+            .find_map(|field| field.trim().strip_prefix("name="))
+            .unwrap_or_default();
+        Some(if is_secret(name) {
+            format!("{head}{HIDDEN}\r\n")
+        } else {
+            format!("{head}{}", hide_text(content, ""))
+        })
     };
-    text.split(boundary)
-        .map(|part| hide(part).unwrap_or_else(|| part.to_owned()))
-        .collect::<Vec<_>>()
-        .join(boundary)
+    let parts = text
+        .split(boundary)
+        .map(|part| hide(part).unwrap_or_else(|| part.to_owned()));
+    Some(parts.collect::<Vec<_>>().join(boundary))
+}
+
+/// Hide secret parameters of addresses that appear anywhere in a text.
+fn hide_parameters(text: &str) -> String {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || "_-.%[]".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // A backslash begins the escaped `&` of JSON.
+    while let Some(start) = rest.find(['?', '&', '#', ';', '\\']) {
+        let (before, after) = rest.split_at(start + 1);
+        out.push_str(before);
+        rest = after;
+        let mark = before.as_bytes()[start];
+        let name_end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
+        let (name, value) = rest.split_at(name_end);
+        let Some(value) = value.strip_prefix('=') else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let is_parameter = matches!(mark, b'?' | b'&' | b'#');
+        if !is_secret(name) && !(is_parameter && SECRET_PARAMETERS.contains(&lower.as_str())) {
+            continue;
+        }
+        let ends = |c: char| {
+            c.is_whitespace()
+                || "\"'<>&#\\;,)`".contains(c)
+                || (mark == b';' && matches!(c, '/' | '?'))
+        };
+        let value_end = value.find(ends).unwrap_or(value.len());
+        out.push_str(name);
+        out.push('=');
+        if value_end > 0 {
+            out.push_str(HIDDEN);
+        }
+        rest = &value[value_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The end of the JSON string that starts at `start`, after its last quote.
@@ -301,6 +394,12 @@ fn hide_json(text: &str) -> String {
                 inside = 1;
                 at += 1;
             }
+            Some(b'-' | b'0'..=b'9') if is_secret_number(literal) => {
+                let number = &text[value..];
+                let digits = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+                at = value + number.find(|c| !digits(c)).unwrap_or(number.len());
+                out.push_str("\"HIDDEN\"");
+            }
             // Numbers are counts far more often than secrets.
             _ => {}
         }
@@ -327,18 +426,36 @@ fn hide_nested(literal: &str) -> String {
 /// Hide what looks like a JSON Web Token or follows `Bearer`, wherever it is.
 fn hide_tokens(text: &str) -> String {
     let is_token = |c: char| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c);
+    let text = hide_web_tokens(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     let mut after_bearer = false;
     while let Some(start) = rest.find(is_token) {
         let word = &rest[start..];
         let end = word.find(|c| !is_token(c)).unwrap_or(word.len());
         let (word, after) = word.split_at(end);
         out.push_str(&rest[..start]);
-        let web_token = word.len() > 30 && word.starts_with("eyJ") && word.contains('.');
         let bearer = after_bearer && &rest[..start] == " " && word.len() >= 8;
-        out.push_str(if web_token || bearer { HIDDEN } else { word });
+        out.push_str(if bearer { HIDDEN } else { word });
         after_bearer = word.eq_ignore_ascii_case("bearer");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn hide_web_tokens(text: &str) -> String {
+    let is_token = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("eyJ") {
+        let (before, token) = rest.split_at(start);
+        out.push_str(before);
+        let end = token.find(|c| !is_token(c)).unwrap_or(token.len());
+        let (token, after) = token.split_at(end);
+        let begins = !out.ends_with(|c: char| c.is_ascii_alphanumeric());
+        let is_secret = begins && token.len() > 30 && token.contains('.');
+        out.push_str(if is_secret { HIDDEN } else { token });
         rest = after;
     }
     out.push_str(rest);
@@ -391,6 +508,14 @@ mod tests {
                 "https://a.b/?access_token=HIDDEN&q=token&key=HIDDEN",
             ),
             ("https://a.b/?token=", "https://a.b/?token="),
+            (
+                "https://a.b/x;jsessionid=AB/y?z=1",
+                "https://a.b/x;jsessionid=HIDDEN/y?z=1",
+            ),
+            (
+                &format!("https://a.b/verify/{JWT}/now"),
+                "https://a.b/verify/HIDDEN/now",
+            ),
             ("a.b:443", "a.b:443"),
         ] {
             assert_eq!(hide_url(url), expected);
@@ -437,6 +562,37 @@ mod tests {
                 "--B\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nHIDDEN\r\n\
                  --B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nb\r\n--B--",
             ),
+            // The declared type is wrong.
+            (
+                "application/x-www-form-urlencoded",
+                r#"{"user":"me","password":"hunter2"}"#,
+                r#"{"user":"me","password":"HIDDEN"}"#,
+            ),
+            (
+                "text/plain",
+                "grant_type=password&password=hunter2",
+                "grant_type=password&password=HIDDEN",
+            ),
+            (
+                json,
+                r#"{"password":12345678,"otp": 123456,"n":1}"#,
+                r#"{"password":"HIDDEN","otp": "HIDDEN","n":1}"#,
+            ),
+            (
+                json,
+                r#"{"url":"https:\/\/a.b\/cb?x=1\u0026access_token=abc123","n":1}"#,
+                r#"{"url":"https:\/\/a.b\/cb?x=1\u0026access_token=HIDDEN","n":1}"#,
+            ),
+            (
+                "text/html",
+                r#"<a href="/cb?a=1&amp;token=abc">go</a> <p>a = b; c</p>"#,
+                r#"<a href="/cb?a=1&amp;token=HIDDEN">go</a> <p>a = b; c</p>"#,
+            ),
+            (
+                "multipart/form-data; boundary=B",
+                "--B\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{\"token\":\"x\"}\r\n--B--",
+                "--B\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{\"token\":\"HIDDEN\"}\r\n--B--",
+            ),
             (
                 "text/plain",
                 "send Bearer abcdefgh123, please",
@@ -447,5 +603,25 @@ mod tests {
         }
         let text = format!("x {JWT} é");
         assert_eq!(hide_text(&text, "text/html"), "x HIDDEN é");
+    }
+
+    #[test]
+    fn data_that_is_not_quite_text() {
+        let hide = |data: &[u8], kind| hide_data(data, kind).unwrap_or_else(|| data.to_vec());
+        // Cut off in the middle of a character.
+        let cut = &r#"{"token":"abc","name":"Ї"#.as_bytes()[..24];
+        assert!(std::str::from_utf8(cut).is_err());
+        assert_eq!(hide(cut, ""), br#"{"token":"HIDDEN","name":""#);
+        // One byte of another encoding.
+        assert_eq!(
+            hide(b"{\"password\":\"abc\",\"name\":\"\xe9\"}", ""),
+            b"{\"password\":\"HIDDEN\",\"name\":\"\xe9\"}"
+        );
+        let upload = b"--B\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nabc\r\n\
+            --B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n\xff\xd8\xff\r\n--B--";
+        let hidden = hide(upload, "multipart/form-data; boundary=B");
+        assert!(!hidden.windows(3).any(|part| part == b"abc"));
+        assert!(hidden.windows(3).any(|part| part == b"\xff\xd8\xff"));
+        assert_eq!(hide_data(b"\x89PNG\xff\0\"", "image/png"), None);
     }
 }

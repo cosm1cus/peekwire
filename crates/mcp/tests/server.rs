@@ -316,6 +316,13 @@ async fn neither_other_hosts_nor_secrets_are_shown() {
         let found = fixture.tool("find_requests", json!({field: guess})).await;
         assert_eq!(ids(&found), [0; 0]);
     }
+    // Nor does anything tell that there was other traffic.
+    let found = fixture.tool("find_requests", json!({})).await;
+    assert_eq!(found["last_id"], 1);
+    let (before, _) = fixture.try_tool("traffic_overview", json!({})).await;
+    fixture.exchange(3, "https://closed.example/more", &[], 500, "{}");
+    let (after, _) = fixture.try_tool("traffic_overview", json!({})).await;
+    assert_eq!(before, after);
     // A forbidden host looks like one that does not exist.
     let (hidden, _) = fixture.try_tool("get_request", json!({"id": 2})).await;
     let (missing, _) = fixture.try_tool("get_request", json!({"id": 9})).await;

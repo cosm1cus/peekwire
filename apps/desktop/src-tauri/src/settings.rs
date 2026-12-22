@@ -1,4 +1,8 @@
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +76,11 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let new = dir.join("settings.new");
-        fs::write(&new, serde_json::to_vec_pretty(self)?)?;
+        let mut file = fs::File::create(&new)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        // Or a power cut could leave an empty file under the new name.
+        file.sync_all()?;
+        drop(file);
         fs::rename(new, dir.join(FILE))
     }
 }

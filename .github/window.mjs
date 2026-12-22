@@ -193,8 +193,10 @@ try {
     const command = execFileSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"]).toString();
     const before = seen.length;
     writeFileSync(join(data, "copied.ps1"), command);
-    execFileSync("pwsh", ["-NoProfile", "-File", join(data, "copied.ps1")]);
-    check("the copied command works", seen.length === before + 1 && seen.at(-1)[2] === '{"quantity":2}', command);
+    for (const shell of ["powershell", "pwsh"]) {
+      execFileSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(data, "copied.ps1")]);
+    }
+    check("the copied command works", seen.length === before + 2 && seen.at(-1)[2] === '{"quantity":2}', command);
   }
 
   for (const [format, name] of [["session", "saved.peekwire"], ["HAR", "saved.har"]]) {

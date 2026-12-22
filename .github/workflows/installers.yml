@@ -61,7 +61,7 @@ jobs:
           npm run tauri build -- --ci "${options[@]}" -- --locked
           mkdir -p "$GITHUB_WORKSPACE/installers"
           find "$GITHUB_WORKSPACE/target" -path '*/release/bundle/*' -type f \
-            \( -name '*-setup.exe' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) \
+            \( -name 'PeekWire_*.exe' -o -name 'PeekWire_*.dmg' -o -name 'PeekWire_*.deb' -o -name 'PeekWire_*.AppImage' \) \
             -exec cp {} "$GITHUB_WORKSPACE/installers/" \;
           ls -l "$GITHUB_WORKSPACE/installers"
       - name: Install and use it

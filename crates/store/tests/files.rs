@@ -332,3 +332,50 @@ fn nothing_secret_is_left_after_hiding() {
         assert!(!file.contains(secret), "{secret}");
     }
 }
+
+#[test]
+fn absurd_times_do_not_stop_a_har_file() {
+    let entry = |time: &str, ms: &str| {
+        format!(
+            r#"{{"startedDateTime":"{time}","time":{ms},"request":{{"method":"GET","url":"https://a.b/","headers":[]}},
+            "response":{{"status":200,"headers":[],"content":{{}}}},"timings":{{"blocked":{ms},"send":{ms},"wait":{ms},"receive":{ms}}}}}"#
+        )
+    };
+    let entries = [
+        entry("0001-01-01T00:00:00Z", "1"),
+        entry("9999-12-31T23:59:59-23:00", "1"),
+        entry("2026-01-01T00:00:00Z", "1.8e22"),
+    ];
+    let har = format!(r#"{{"log":{{"entries":[{}]}}}}"#, entries.join(","));
+    let mut flows = vec![];
+    read_har(har.as_bytes(), |flow| flows.push(flow)).unwrap();
+    assert_eq!(flows.len(), 3);
+    assert_eq!(write_har(Vec::new(), "0", flows).unwrap(), 3);
+}
+
+#[test]
+fn a_small_file_cannot_fill_the_memory() {
+    let store = Store::default();
+    store.record(Event::Request {
+        id: FlowId(1),
+        client: None,
+        method: "GET".into(),
+        uri: "https://a.b/".into(),
+        version: "HTTP/1.1".into(),
+        headers: vec![],
+    });
+    let mut file = Vec::new();
+    write_session(&mut file, store.read(1, Flow::clone)).unwrap();
+    let head = file.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let mut records = zstd::stream::decode_all(&file[head..]).unwrap();
+    let json = String::from_utf8(records.split_off(8)).unwrap();
+    let json = json.replacen(r#""kept":0"#, r#""kept":18446744073709551615"#, 1);
+    let mut bomb = file[..head].to_vec();
+    let mut to = zstd::stream::write::Encoder::new(&mut bomb, 3).unwrap();
+    std::io::Write::write_all(&mut to, &(json.len() as u64).to_le_bytes()).unwrap();
+    std::io::Write::write_all(&mut to, json.as_bytes()).unwrap();
+    to.finish().unwrap();
+    let mut count = 0;
+    assert!(!read_session(bomb.as_slice(), |_| count += 1).unwrap());
+    assert_eq!(count, 0);
+}

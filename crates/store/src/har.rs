@@ -109,7 +109,7 @@ fn entry(flow: &Flow) -> Value {
     };
     let connect = phases
         .connect
-        .map(|connect| connect + phases.tls.unwrap_or_default());
+        .map(|connect| connect.saturating_add(phases.tls.unwrap_or_default()));
     // Sending may go on while connecting, which must not count twice.
     let known = [phases.wait, phases.receive]
         .into_iter()
@@ -120,7 +120,7 @@ fn entry(flow: &Flow) -> Value {
                 .flatten(),
         )
         .flatten()
-        .sum::<Duration>();
+        .fold(Duration::ZERO, Duration::saturating_add);
     let send = phases
         .send
         .unwrap_or_default()
@@ -451,9 +451,12 @@ pub fn read_har(mut from: impl Read, mut each: impl FnMut(Flow)) -> Result<(), F
     Ok(())
 }
 
+/// A year. Longer times are mistakes, and enormous ones cannot be added up.
+const MAX_MS: f64 = 366.0 * 24.0 * 3600.0 * 1000.0;
+
 /// A time in milliseconds. HAR uses -1 for what does not apply.
 fn duration(ms: Option<f64>) -> Option<Duration> {
-    ms.filter(|ms| *ms >= 0.0)
+    ms.filter(|ms| (0.0..=MAX_MS).contains(ms))
         .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
 }
 
@@ -472,6 +475,9 @@ impl Entry {
             FlowKind::Http
         };
         let started = OffsetDateTime::parse(&self.started_date_time, &Rfc3339)
+            .ok()
+            // Some programs write the year 1 for an unknown time.
+            .filter(|time| (1970..2200).contains(&time.year()))
             .map_or(SystemTime::UNIX_EPOCH, SystemTime::from);
         let method = Some(request.method.as_str()).filter(|m| !m.is_empty());
         let mut flow = Flow::new(
@@ -517,7 +523,7 @@ impl Entry {
         flow.known_phases = Some(phases);
         flow.timing = Timing {
             started,
-            request_sent: phases.send.map(|send| blocked + send),
+            request_sent: phases.send.map(|send| blocked.saturating_add(send)),
             response_started: phases
                 .receive
                 .map(|receive| total.saturating_sub(receive))
