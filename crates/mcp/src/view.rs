@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use peekwire_engine::{Direction, Header, Opened, Payload, TunnelReason};
+use peekwire_engine::{ClientCertificate, Direction, Header, Opened, Payload, TunnelReason};
 use peekwire_store::{BodyState, ContentNote, Flow, FlowKind, Message, header};
 use serde_json::{Map, Value, json};
+
+use crate::seen::{Messages, Seen};
 
 /// Of a decoded body, for working with it.
 pub(crate) const MAX_CONTENT: usize = 8 * 1024 * 1024;
@@ -14,6 +16,8 @@ const MAX_PREVIEW: usize = 1_500;
 const MAX_MESSAGE: usize = 300;
 const MAX_MESSAGES: usize = 20;
 const MAX_NOTES: usize = 20;
+/// Messages of a stream that are shown at once.
+const MAX_PROTO: usize = 5;
 const MAX_DEPTH: usize = 6;
 const MAX_FIELDS: usize = 40;
 
@@ -66,6 +70,7 @@ pub(crate) fn row(flow: &Flow) -> Value {
         "method": summary.method,
         "url": cut(&summary.url, MAX_URL),
     });
+    put(&mut row, "graphql", summary.operation);
     put(&mut row, "status", summary.status);
     if flow.kind != FlowKind::Http {
         row["kind"] = kind(flow).into();
@@ -77,6 +82,7 @@ pub(crate) fn row(flow: &Flow) -> Value {
         row["response_bytes"] = summary.response_size.into();
     }
     put(&mut row, "error", summary.error);
+    put(&mut row, "failure_in_answer", summary.problem);
     if flow.status.is_none() && flow.error.is_none() && summary.duration.is_none() {
         row["state"] = match flow.paused {
             Some(_) => "waiting at a breakpoint, see paused_requests",
@@ -126,7 +132,35 @@ pub(crate) fn text(flow: &Flow, direction: Direction, limit: usize) -> Shown {
     }
 }
 
-fn body(flow: &Flow, direction: Direction) -> Value {
+fn proto(out: &mut Value, messages: &Messages) {
+    let shown = messages.list.iter().take(MAX_PROTO).map(|message| {
+        let mut one = json!({});
+        put(&mut one, "type", message.type_name.clone());
+        put(&mut one, "note", message.note);
+        match serde_json::from_str::<Value>(&message.text) {
+            Ok(json) if message.is_json && message.text.len() > MAX_PREVIEW => {
+                one["json_shape"] = shape(&json, 0);
+            }
+            Ok(json) if message.is_json => one["json"] = json,
+            _ if message.text.is_empty() => {}
+            _ => one["fields"] = cut(&message.text, MAX_PREVIEW).into(),
+        }
+        one
+    });
+    out["messages"] = shown.collect();
+    out["message_count"] = messages.list.len().into();
+    if messages.cut {
+        out["incomplete"] = "more messages follow that cannot be shown".into();
+    }
+    if !messages.trailers.is_empty() {
+        out["trailers"] = json!(headers(&messages.trailers));
+    }
+    if messages.no_schema && !messages.list.is_empty() {
+        out["hint"] = "Names and values are unknown without the .proto files. The user can add them in PeekWire under Settings.".into();
+    }
+}
+
+fn body(flow: &Seen, direction: Direction) -> Value {
     let body = flow.body(direction);
     let mut out = json!({"bytes": body.size});
     let mime = header(flow.headers(direction), "content-type");
@@ -136,6 +170,10 @@ fn body(flow: &Flow, direction: Direction) -> Value {
     }
     if body.state == BodyState::Broken {
         out["broken_off"] = "the connection ended before the body did".into();
+    }
+    if let Some(messages) = flow.messages(direction) {
+        proto(&mut out, messages);
+        return out;
     }
     match text(flow, direction, MAX_CONTENT) {
         Shown::None(why) => out["content"] = why.into(),
@@ -216,8 +254,8 @@ pub(crate) fn tunnel_reason(reason: TunnelReason) -> &'static str {
     }
 }
 
-/// Everything about a flow except long bodies. Expects hidden secrets.
-pub(crate) fn detail(flow: &Flow) -> Value {
+/// Everything about a flow except long bodies.
+pub(crate) fn detail(flow: &Seen) -> Value {
     let mut out = row(flow);
     put(
         &mut out,
@@ -244,6 +282,16 @@ pub(crate) fn detail(flow: &Flow) -> Value {
         );
         let tls = connection.tls.as_ref();
         put(&mut about, "tls", tls.map(|tls| tls.version.clone()));
+        put(&mut about, "through_proxy", connection.proxy.clone());
+        put(
+            &mut about,
+            "client_certificate",
+            tls.and_then(|tls| match tls.client_certificate {
+                ClientCertificate::NotAsked => None,
+                ClientCertificate::Sent => Some("asked for, and sent"),
+                ClientCertificate::Missing => Some("asked for, but there is none for this host"),
+            }),
+        );
         out["server"] = about;
     }
     let phases = flow.phases();
@@ -278,6 +326,14 @@ pub(crate) fn detail(flow: &Flow) -> Value {
         out["request"]["body"] = body(flow, Direction::ToServer);
         if flow.status.is_some() {
             out["response"]["body"] = body(flow, Direction::ToClient);
+        }
+        for (side, trailers) in [
+            ("request", &flow.request_trailers),
+            ("response", &flow.response_trailers),
+        ] {
+            if !trailers.is_empty() {
+                out[side]["trailers"] = json!(headers(trailers));
+            }
         }
     }
     if flow.kind == FlowKind::WebSocket {

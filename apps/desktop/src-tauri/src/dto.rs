@@ -4,11 +4,20 @@ use std::time::Duration;
 
 use peekwire_core::{Request, Response, Rule};
 use peekwire_engine::{
-    Decision, Direction, Header, Opened, OutgoingRequest, Paused, Payload, RuleBook, TunnelReason,
+    ClientCertificate, Decision, Device, Direction, Header, Opened, OutgoingRequest, Paused,
+    Payload, RuleBook, TunnelReason,
 };
 use peekwire_mcp::Approval;
+use peekwire_platform::LanAddress;
+use peekwire_protocols::Schemas;
 use peekwire_store::{Body, BodyState, Draft, Flow, Message, Phases, Summary};
+use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
+
+use crate::{
+    session::Session,
+    settings::{CertificateSettings, ReverseSettings, UpstreamSettings},
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,9 +29,11 @@ pub struct FlowDetail {
     request_version: String,
     request_headers: Vec<(String, String)>,
     request_body: BodyInfo,
+    request_trailers: Vec<(String, String)>,
     response_version: String,
     response_headers: Vec<(String, String)>,
     response_body: BodyInfo,
+    response_trailers: Vec<(String, String)>,
     server: Option<ServerInfo>,
     phases: PhaseTimes,
     messages_evicted: u64,
@@ -53,6 +64,10 @@ struct ServerInfo {
     tls_version: Option<String>,
     cipher: Option<String>,
     reused: bool,
+    /// The other proxy on the way to it.
+    proxy: Option<String>,
+    /// Whether it got the client certificate it asked for. `None` if it did not ask.
+    client_certificate: Option<bool>,
 }
 
 /// In milliseconds.
@@ -86,16 +101,18 @@ impl From<&Flow> for FlowDetail {
         let app = flow.app.as_deref();
         Self {
             summary: flow.summary(),
-            pid: app.map(|app| app.pid),
+            pid: app.map(|app| app.pid).filter(|pid| *pid != 0),
             app_path: app
                 .and_then(|app| app.path.as_ref())
                 .map(|path| path.display().to_string()),
             request_version: flow.request_version.clone(),
             request_headers: headers(&flow.request_headers),
             request_body: (&flow.request_body).into(),
+            request_trailers: headers(&flow.request_trailers),
             response_version: flow.response_version.clone(),
             response_headers: headers(&flow.response_headers),
             response_body: (&flow.response_body).into(),
+            response_trailers: headers(&flow.response_trailers),
             server: flow.server.as_ref().map(|server| {
                 let connection = &server.connection;
                 let tls = connection.tls.as_ref();
@@ -104,6 +121,12 @@ impl From<&Flow> for FlowDetail {
                     tls_version: tls.map(|tls| tls.version.clone()),
                     cipher: tls.map(|tls| tls.cipher.clone()),
                     reused: server.opened == Opened::Earlier,
+                    proxy: connection.proxy.clone(),
+                    client_certificate: match tls.map(|tls| tls.client_certificate) {
+                        Some(ClientCertificate::Sent) => Some(true),
+                        Some(ClientCertificate::Missing) => Some(false),
+                        Some(ClientCertificate::NotAsked) | None => None,
+                    },
                 }
             }),
             phases: flow.phases().into(),
@@ -269,6 +292,8 @@ impl From<&RuleBook> for RulesDto {
 pub struct WaitingDto {
     pub paused: Vec<PausedDto>,
     pub approvals: Vec<Approval>,
+    /// Devices that want to use the proxy but may not yet.
+    pub strangers: Vec<DeviceDto>,
     /// Changes together with the rules, which AI clients can do, too.
     pub rules: u64,
 }
@@ -352,6 +377,150 @@ impl Edits {
             url: self.url.unwrap_or(request.url),
             headers: self.headers.map_or(request.headers, from_pairs),
             body: self.body.or(request.body),
+        })
+    }
+}
+
+/// Everything between the proxy and other machines.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionsDto {
+    upstream: UpstreamSettings,
+    /// The password itself stays here.
+    has_password: bool,
+    reverse: Vec<ReverseDto>,
+    certificates: Vec<CertificateDto>,
+    schemas: Vec<SchemaDto>,
+}
+
+#[derive(Serialize)]
+struct ReverseDto {
+    #[serde(flatten)]
+    settings: ReverseSettings,
+    /// Why it does not work.
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CertificateDto {
+    #[serde(flatten)]
+    settings: CertificateSettings,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SchemaDto {
+    path: String,
+    messages: usize,
+    errors: Vec<String>,
+}
+
+impl From<&Session> for ConnectionsDto {
+    fn from(session: &Session) -> Self {
+        let settings = session.settings();
+        let mut errors = session.reverse_errors().into_iter();
+        let certificates = settings.certificates.into_iter();
+        Self {
+            upstream: settings.upstream,
+            has_password: session.has_upstream_password(),
+            reverse: settings
+                .reverse
+                .into_iter()
+                .map(|settings| ReverseDto {
+                    settings,
+                    error: errors.next().flatten(),
+                })
+                .collect(),
+            certificates: certificates
+                .map(|settings| CertificateDto {
+                    error: session.certificate_error(&settings),
+                    settings,
+                })
+                .collect(),
+            schemas: schemas(&session.schemas.get()),
+        }
+    }
+}
+
+fn schemas(schemas: &Schemas) -> Vec<SchemaDto> {
+    let sources = schemas.sources().iter();
+    sources
+        .map(|source| SchemaDto {
+            path: source.path.display().to_string(),
+            messages: source.messages,
+            errors: source.errors.clone(),
+        })
+        .collect()
+}
+
+/// Another device on the network.
+#[derive(Serialize)]
+pub struct DeviceDto {
+    address: String,
+    name: Option<String>,
+    allowed: bool,
+    connected: bool,
+    trusts: bool,
+}
+
+impl From<Device> for DeviceDto {
+    fn from(device: Device) -> Self {
+        Self {
+            address: device.address.to_string(),
+            name: device.name,
+            allowed: device.allowed,
+            connected: device.connected,
+            trusts: device.trusts,
+        }
+    }
+}
+
+/// What is needed to connect a phone.
+#[derive(Serialize)]
+pub struct PhonesDto {
+    pub on: bool,
+    pub addresses: Vec<PhoneAddress>,
+    pub devices: Vec<DeviceDto>,
+}
+
+/// One way to reach this computer.
+#[derive(Serialize)]
+pub struct PhoneAddress {
+    address: String,
+    /// Such as `Wi-Fi`.
+    network: String,
+    /// Opens the instructions and lets the phone in.
+    link: String,
+    qr: Option<Qr>,
+}
+
+impl PhoneAddress {
+    pub fn new(lan: LanAddress, link: String) -> Self {
+        Self {
+            address: lan.address.to_string(),
+            network: lan.network,
+            qr: Qr::new(&link),
+            link,
+        }
+    }
+}
+
+/// The dark squares of a QR code as an SVG path.
+#[derive(Serialize)]
+struct Qr {
+    size: i32,
+    path: String,
+}
+
+impl Qr {
+    fn new(text: &str) -> Option<Self> {
+        let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
+        let size = code.size();
+        let all = (0..size).flat_map(|y| (0..size).map(move |x| (x, y)));
+        let dark = all.filter(|(x, y)| code.get_module(*x, *y));
+        Some(Self {
+            size,
+            path: dark.map(|(x, y)| format!("M{x} {y}h1v1h-1z")).collect(),
         })
     }
 }

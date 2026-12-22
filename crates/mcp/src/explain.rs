@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use peekwire_engine::{Direction, Header};
+use peekwire_engine::{ClientCertificate, Direction, Header};
 use peekwire_store::{BodyState, Flow, FlowKind, header};
 use serde_json::{Value, json};
 
 use crate::{
     filter::failed,
+    seen::Seen,
     view::{MAX_CONTENT, Shown, cut, detail, text, tunnel_reason},
 };
 
@@ -28,7 +29,7 @@ const NOISE: [&str; 10] = [
 ];
 
 /// `success` is an earlier request to the same place that worked.
-pub(crate) fn explain(flow: &Flow, success: Option<&Flow>) -> Value {
+pub(crate) fn explain(flow: &Seen, success: Option<&Seen>) -> Value {
     let mut findings = findings(flow);
     if let Some(success) = success {
         findings.extend(differences(flow, success));
@@ -74,6 +75,25 @@ fn findings(flow: &Flow) -> Vec<String> {
     }
     if let Some(status) = flow.status {
         found.extend(status_finding(status, &request, &response));
+    }
+    if let Some(problem) = &flow.problem {
+        found.push(format!(
+            "The answer itself reports a failure, whatever its status says: {problem}."
+        ));
+    }
+    let tls = flow.server.as_ref().and_then(|s| s.connection.tls.as_ref());
+    if tls.is_some_and(|tls| tls.client_certificate == ClientCertificate::Missing) {
+        found.push("The server asked for a client certificate, and PeekWire has none for this host. The certificate of the application cannot pass through PeekWire, so the user has to add it under Settings.".to_owned());
+    }
+    if let Some(proxy) = flow
+        .server
+        .as_ref()
+        .and_then(|s| s.connection.proxy.as_ref())
+        && failed(flow)
+    {
+        found.push(format!(
+            "The connection went through another proxy, {proxy}."
+        ));
     }
     if is_preflight(flow) && response("access-control-allow-origin").is_none() {
         found.push("This is a CORS preflight request, and the response has no Access-Control-Allow-Origin header. A browser will not send the actual request.".to_owned());
@@ -245,5 +265,5 @@ pub(crate) fn same_place(a: &Flow, b: &Flow) -> bool {
         let end = flow.url.find(['?', '#']).unwrap_or(flow.url.len());
         flow.url[..end].to_owned()
     };
-    a.kind == b.kind && a.method == b.method && place(a) == place(b)
+    a.kind == b.kind && a.method == b.method && a.operation == b.operation && place(a) == place(b)
 }

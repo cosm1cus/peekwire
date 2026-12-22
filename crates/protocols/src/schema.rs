@@ -3,6 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, PoisonError, RwLock},
 };
 
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, SerializeOptions};
@@ -83,6 +84,21 @@ impl Schemas {
                 method.output()
             })
         })
+    }
+}
+
+/// The schemas in use. They can be replaced at any time.
+#[derive(Debug, Default)]
+pub struct CurrentSchemas(RwLock<Arc<Schemas>>);
+
+impl CurrentSchemas {
+    pub fn get(&self) -> Arc<Schemas> {
+        let schemas = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        schemas.clone()
+    }
+
+    pub fn set(&self, schemas: Schemas) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(schemas);
     }
 }
 

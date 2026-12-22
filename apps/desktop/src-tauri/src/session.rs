@@ -1,3 +1,5 @@
+mod network;
+
 use std::{
     collections::VecDeque,
     env,
@@ -17,14 +19,15 @@ use std::{
 };
 
 use peekwire_engine::{
-    CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Recorder, Rejection, Rejections,
-    RuleBook, Rules, Sender, start,
+    CertAuthority, ClientIdentities, Devices, Event, HostList, ProxyConfig, ProxyHandle, Recorder,
+    Rejection, Rejections, RuleBook, Rules, Sender, Upstream, start,
 };
 use peekwire_mcp::{Access, Action, Approvals, ProxyState, Server};
 use peekwire_platform::{
     Guard, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
     replace_token, trust,
 };
+use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{ClientInfo, Store};
 
 use crate::{
@@ -49,10 +52,16 @@ pub struct Session {
     pub approvals: Arc<Approvals>,
     bypass: Arc<HostList>,
     rejections: Arc<Rejections>,
+    upstream: Arc<Upstream>,
+    identities: Arc<ClientIdentities>,
+    devices: Arc<Devices>,
+    pub schemas: Arc<CurrentSchemas>,
     /// Hosts that AI clients may see.
     ai_hosts: Arc<HostList>,
     ai_log: Mutex<VecDeque<Action>>,
     trusted: AtomicBool,
+    /// Held while the proxy stops and starts.
+    restarting: tokio::sync::Mutex<()>,
     /// Held while the settings are written.
     saving: Mutex<()>,
     system_proxy: SystemProxy,
@@ -82,16 +91,21 @@ impl Session {
         rejections.set(settings.rejected.iter().map(Into::into).collect());
         let ai_hosts = Arc::new(HostList::default());
         ai_hosts.set(settings.ai.hosts.clone());
-        Ok(Self {
+        let session = Self {
             ca: Arc::new(load_or_create_ca(&dir)?),
             store: Arc::default(),
             rules: Arc::new(RuleBook::open(&dir, Arc::new(Rules::default()))),
             approvals: Arc::default(),
             bypass,
             rejections,
+            upstream: Arc::default(),
+            identities: Arc::default(),
+            devices: Arc::default(),
+            schemas: Arc::default(),
             ai_hosts,
             ai_log: Mutex::default(),
             trusted: AtomicBool::new(false),
+            restarting: tokio::sync::Mutex::default(),
             saving: Mutex::default(),
             system_proxy,
             inner: Mutex::new(Inner {
@@ -101,7 +115,9 @@ impl Session {
                 ai: None,
             }),
             dir,
-        })
+        };
+        session.apply_network();
+        Ok(session)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -131,15 +147,25 @@ impl Session {
     }
 
     pub async fn start_proxy(self: &Arc<Self>) {
-        let port = self.lock().settings.port;
+        let settings = self.settings();
+        let ip = if settings.network {
+            Ipv4Addr::UNSPECIFIED
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
         let mut config = ProxyConfig::new(self.ca.clone());
-        config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        config.listen = SocketAddr::from((ip, settings.port));
         config.bypass = self.bypass.clone();
         config.rejections = self.rejections.clone();
         config.rules = self.rules.active().clone();
+        config.upstream = self.upstream.clone();
+        config.identities = self.identities.clone();
+        config.devices = self.devices.clone();
+        config.reverse = settings.reverse.iter().map(Into::into).collect();
 
         let (clients, new_clients) = mpsc::channel();
         let store = self.store.clone();
+        let rejections = self.rejections.clone();
         let session = Arc::downgrade(self);
         let recorder = move |event: Event| {
             if let Event::HostRejected { .. } = event
@@ -155,7 +181,21 @@ impl Session {
                 own: false,
             } = event
             {
-                let _ = clients.send((client, addr));
+                let session = session.upgrade();
+                match session.and_then(|session| session.device_name(addr.ip())) {
+                    Some(name) => {
+                        rejections.name_client(client, name.clone());
+                        let info = ClientInfo {
+                            name,
+                            pid: 0,
+                            path: None,
+                        };
+                        store.set_client(client, info);
+                    }
+                    None => {
+                        let _ = clients.send((client, addr));
+                    }
+                }
             }
             store.record(event);
         };
@@ -183,10 +223,21 @@ impl Session {
 
     /// Listen on another port. The system proxy follows.
     pub async fn set_port(self: &Arc<Self>, port: u16) -> Result<(), String> {
+        let mut settings = self.settings();
+        settings.port = port;
+        if settings.upstream.enabled {
+            network::check_upstream(&settings)?;
+        }
+        self.restart(|settings| settings.port = port).await
+    }
+
+    /// Start the proxy again with other settings.
+    async fn restart(self: &Arc<Self>, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let _restarting = self.restarting.lock().await;
         let system_proxy = self.is_system_proxy();
         let old = {
             let mut inner = self.lock();
-            inner.settings.port = port;
+            change(&mut inner.settings);
             std::mem::replace(&mut inner.proxy, Err("restarting".to_owned()))
         };
         if let Ok(old) = old {
@@ -274,6 +325,7 @@ impl Session {
             rules: self.rules.clone(),
             sender: Box::new(move || sender.upgrade().ok_or("PeekWire is closing")?.sender()),
             approvals: self.approvals.clone(),
+            schemas: self.schemas.clone(),
             state: Box::new(move || {
                 let Some(session) = state.upgrade() else {
                     return ProxyState::default();

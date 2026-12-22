@@ -12,5 +12,5 @@ mod view;
 
 pub use events::ServerEvent;
 pub use graphql::Operation;
-pub use schema::{SchemaSource, Schemas};
+pub use schema::{CurrentSchemas, SchemaSource, Schemas};
 pub use view::{Part, ProtoMessage, View, look, problem};

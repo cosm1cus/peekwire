@@ -4,7 +4,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{BufWriter, Read, Seek},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -79,6 +79,22 @@ pub fn open(window: &WebviewWindow, store: &Store) -> Result<Option<Opened>, Str
     let Some(path) = chosen else { return Ok(None) };
     let path = path.into_path().map_err(|e| e.to_string())?;
     read(&path, store).map(Some)
+}
+
+/// Ask for files that describe messages, or for a folder of them.
+pub fn choose_schemas(window: &WebviewWindow, folder: bool) -> Result<Vec<PathBuf>, String> {
+    let dialog = window.dialog().file().set_parent(window);
+    let chosen = if folder {
+        dialog.blocking_pick_folders()
+    } else {
+        dialog
+            .add_filter("Protobuf", &["proto", "desc", "pb", "binpb", "protoset"])
+            .blocking_pick_files()
+    };
+    let chosen = chosen.unwrap_or_default().into_iter();
+    chosen
+        .map(|path| path.into_path().map_err(|e| e.to_string()))
+        .collect()
 }
 
 /// Ask for a file or a folder. Returns its path.

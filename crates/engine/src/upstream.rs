@@ -77,6 +77,11 @@ fn place(host: &str, port: u16) -> String {
 }
 
 impl UpstreamProxy {
+    /// Whether a host name always means the computer it is used on.
+    pub fn is_this_computer(host: &str) -> bool {
+        is_this_computer(host)
+    }
+
     /// Its address, without the login.
     pub fn address(&self) -> String {
         place(&self.host, self.port)

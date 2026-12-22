@@ -3,7 +3,10 @@ use peekwire_store::{Flow, FlowKind, secret};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-use crate::view::{Shown, text as shown};
+use crate::{
+    seen::Seen,
+    view::{Shown, text as shown},
+};
 
 /// Bodies are searched up to this size.
 const MAX_SEARCHED: usize = 1024 * 1024;
@@ -21,9 +24,13 @@ pub struct Filter {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     /// A status code ("404"), a class ("5xx"), or "failed" for every request that
-    /// ended with status 400 or higher, or without any response.
+    /// ended with status 400 or higher, without any response, or with an answer that
+    /// reports a failure, as GraphQL and gRPC do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Part of the kind and name of a GraphQL operation, such as "mutation AddItem".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     /// Part of the name of the application that sent the request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
@@ -44,7 +51,9 @@ pub(crate) fn failed(flow: &Flow) -> bool {
         FlowKind::ConnectFailed | FlowKind::ClientTlsFailed | FlowKind::ServerTlsFailed => true,
         FlowKind::Tunnel | FlowKind::Unused => false,
         FlowKind::Http | FlowKind::WebSocket => {
-            flow.error.is_some() || flow.status.is_some_and(|status| status >= 400)
+            flow.error.is_some()
+                || flow.problem.is_some()
+                || flow.status.is_some_and(|status| status >= 400)
         }
     }
 }
@@ -91,17 +100,20 @@ impl Filter {
             // Hidden first, or guesses could be checked against it.
             && has(&secret::hide_url(&flow.url), &self.url)
             && has(app, &self.app)
+            && has(flow.operation.as_deref().unwrap_or_default(), &self.operation)
     }
 }
 
-/// Whether the text appears in a flow whose secrets are already hidden.
-pub(crate) fn contains_text(hidden: &Flow, text: &str) -> bool {
+/// Whether the text appears in a flow.
+pub(crate) fn contains_text(hidden: &Seen, text: &str) -> bool {
     let text = Some(text.to_owned());
-    if has(&hidden.url, &text) || hidden.error.as_ref().is_some_and(|e| has(e, &text)) {
+    let others = [&hidden.error, &hidden.problem, &hidden.operation];
+    if has(&hidden.url, &text) || others.into_iter().flatten().any(|e| has(e, &text)) {
         return true;
     }
     for direction in [Direction::ToServer, Direction::ToClient] {
-        for header in hidden.headers(direction) {
+        let headers = hidden.headers(direction).iter();
+        for header in headers.chain(hidden.trailers(direction)) {
             let line = format!(
                 "{}: {}",
                 header.name,
@@ -110,6 +122,12 @@ pub(crate) fn contains_text(hidden: &Flow, text: &str) -> bool {
             if has(&line, &text) {
                 return true;
             }
+        }
+        if let Some(messages) = hidden.messages(direction) {
+            if has(&messages.text(), &text) {
+                return true;
+            }
+            continue;
         }
         // What is shown as binary is not searched either.
         if let Shown::Text(content) = shown(hidden, direction, MAX_SEARCHED)

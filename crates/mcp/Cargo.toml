@@ -14,6 +14,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 peekwire-core = { path = "../core", features = ["schemars"] }
 peekwire-engine = { path = "../engine" }
+peekwire-protocols = { path = "../protocols" }
 peekwire-store = { path = "../store" }
 rmcp = { version = "3", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }

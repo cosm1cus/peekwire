@@ -12,6 +12,7 @@ use peekwire_engine::{
     ProxyConfig, ProxyHandle, Recorder, RuleBook,
 };
 use peekwire_mcp::{Access, Action, Approval, Approvals, ProxyState, Server, start};
+use peekwire_protocols::{CurrentSchemas, Schemas};
 use peekwire_store::{ClientInfo, Store};
 use serde_json::{Value, json};
 use tokio::{
@@ -28,6 +29,7 @@ struct Fixture {
     log: Arc<Mutex<Vec<Action>>>,
     rules: Arc<RuleBook>,
     approvals: Arc<Approvals>,
+    schemas: Arc<CurrentSchemas>,
     proxy: ProxyHandle,
     _dir: tempfile::TempDir,
 }
@@ -45,12 +47,14 @@ impl Fixture {
         let proxy = peekwire_engine::start(config, store.clone()).await.unwrap();
         let sender = proxy.sender();
         let approvals = Arc::new(Approvals::default());
+        let schemas = Arc::new(CurrentSchemas::default());
         let access = Access {
             store: store.clone(),
             hosts: list,
             rules: rules.clone(),
             sender: Box::new(move || Ok(sender.clone())),
             approvals: approvals.clone(),
+            schemas: schemas.clone(),
             state: Box::new(|| ProxyState {
                 address: Some("127.0.0.1:9090".into()),
                 ..ProxyState::default()
@@ -71,6 +75,7 @@ impl Fixture {
             log,
             rules,
             approvals,
+            schemas,
             proxy,
             _dir: dir,
         }
@@ -171,7 +176,12 @@ impl Fixture {
             id: FlowId(id),
             status,
             version: "HTTP/2.0".into(),
-            headers: vec![header(&("content-type", "application/json"))],
+            headers: vec![header(
+                headers
+                    .iter()
+                    .find(|(name, _)| *name == "content-type")
+                    .unwrap_or(&("content-type", "application/json")),
+            )],
             server: None,
         });
         self.store.record(Event::BodyChunk {
@@ -303,6 +313,62 @@ async fn a_failure_is_found_and_explained() {
             true
         )
     );
+}
+
+#[tokio::test]
+async fn binary_messages_need_a_schema_to_show_their_values() {
+    let fixture = Fixture::new(&["*"]).await;
+    // name = "tea", password = "hunter2secret"
+    let message = b"\x0a\x03tea\x12\x0dhunter2secret";
+    let mut frame = vec![0, 0, 0, 0, message.len() as u8];
+    frame.extend_from_slice(message);
+    let url = "https://api.example/shop.Orders/Add";
+    let kind = ("content-type", "application/grpc");
+    fixture.exchange(1, url, &[kind], 200, std::str::from_utf8(&frame).unwrap());
+    let trailers = [("grpc-status", "5"), ("grpc-message", "no such tea")];
+    let trailers = trailers.map(|(name, value)| Header {
+        name: name.into(),
+        value: value.into(),
+    });
+    fixture.store.record(Event::Trailers {
+        id: FlowId(1),
+        direction: Direction::ToClient,
+        headers: trailers.into(),
+    });
+
+    let get = async || fixture.tool("get_request", json!({"id": 1})).await;
+    let unknown = get().await;
+    let body = &unknown["response"]["body"];
+    assert_eq!(body["message_count"], 1, "{unknown}");
+    assert!(body["hint"].to_string().contains(".proto"), "{unknown}");
+    assert!(!unknown.to_string().contains("hunter2"), "{unknown}");
+    assert!(!unknown.to_string().contains("\"tea\""), "{unknown}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shop.proto");
+    let source = "syntax = \"proto3\"; package shop; service Orders { rpc Add(Order) returns (Order); } \
+                  message Order { string name = 1; string password = 2; }";
+    std::fs::write(&file, source).unwrap();
+    fixture.schemas.set(Schemas::load(&[file]));
+    let known = get().await;
+    let body = &known["response"]["body"];
+    assert_eq!(body["messages"][0]["type"], "shop.Order", "{known}");
+    assert_eq!(body["messages"][0]["json"]["name"], "tea");
+    assert!(!known.to_string().contains("hunter2"), "{known}");
+    assert!(
+        known["response"]["trailers"]
+            .to_string()
+            .contains("no such tea")
+    );
+
+    let read = json!({"id": 1, "side": "response", "pointer": "/0/name"});
+    let read = fixture.tool("read_body", read).await;
+    assert!(read.to_string().contains("tea"), "{read}");
+    // The status says 200, but gRPC says otherwise.
+    let failed = json!({"status": "failed", "text": "tea"});
+    assert_eq!(ids(&fixture.tool("find_requests", failed).await), [1]);
+    let why = fixture.tool("explain_failure", json!({"id": 1})).await;
+    assert!(why["findings"].to_string().contains("no such tea"), "{why}");
 }
 
 #[tokio::test]

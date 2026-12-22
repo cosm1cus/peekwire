@@ -6,6 +6,7 @@ use std::{
 
 use http::{header::USER_AGENT, request::Parts};
 use peekwire_engine::{Direction, HostList, RuleBook, Sender};
+use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{Flow, FlowKind, Store, secret};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -25,6 +26,7 @@ use crate::{
     approval::Approvals,
     explain::{explain, same_place},
     filter::{Filter, contains_text, failed},
+    seen::{Messages, Seen},
     view::{MAX_CONTENT, Shown, cut, detail, row, text},
 };
 
@@ -39,7 +41,7 @@ const MAX_WAIT: u64 = 55;
 const POLL: Duration = Duration::from_millis(150);
 const MAX_LOGGED: usize = 300;
 
-const INSTRUCTIONS: &str = "PeekWire records the HTTP(S) and WebSocket traffic of this computer, and can change it with rules.\n\
+const INSTRUCTIONS: &str = "PeekWire records the HTTP(S), gRPC and WebSocket traffic of this computer and of phones connected to it, and can change it with rules.\n\
 Start with find_requests, often with status \"failed\", then use explain_failure or get_request with an id. \
 To watch something happen, call wait_for_request while the user or a program triggers it.\n\
 save_rule, delete_rule, resume_request and send_request change something, so PeekWire first asks the user in its window. Say what you are about to do and why before you call them. If the user refuses, do not try another way.\n\
@@ -79,6 +81,8 @@ pub struct Access {
     /// Makes requests, unless the proxy does not run.
     pub sender: Box<dyn Fn() -> Result<Sender, String> + Send + Sync>,
     pub approvals: Arc<Approvals>,
+    /// To read binary messages.
+    pub schemas: Arc<CurrentSchemas>,
     pub state: Box<dyn Fn() -> ProxyState + Send + Sync>,
     pub log: Box<dyn Fn(Action) + Send + Sync>,
 }
@@ -93,14 +97,13 @@ impl Access {
     }
 
     /// A visible flow without anything that must stay hidden.
-    fn shown(&self, mut flow: Flow) -> Flow {
+    fn shown(&self, mut flow: Flow) -> Seen {
         let is_allowed = |host: &str| self.hosts.contains(host);
         if !flow.hosts().all(is_allowed) && is_allowed(&flow.host) {
             // It was meant for another host.
             flow.asked = None;
         }
-        secret::hide(&mut flow);
-        flow
+        Seen::new(flow, &self.schemas.get())
     }
 
     fn last_visible(&self) -> Option<u64> {
@@ -304,7 +307,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Read a fragment of a request or response body, up to 4000 characters. For JSON, use pointer to pick one value.",
+        description = "Read a fragment of a request or response body, up to 4000 characters. For JSON, use pointer to pick one value. The messages of gRPC and Protobuf are read as a JSON array if the user added their .proto files.",
         annotations(title = "Read body", read_only_hint = true)
     )]
     async fn read_body(&self, Parameters(read): Parameters<ReadBody>) -> Reply {
@@ -314,7 +317,9 @@ impl Tools {
                 Side::Request => Direction::ToServer,
                 Side::Response => Direction::ToClient,
             };
+            let messages = flow.messages(direction);
             let mut text = match text(&flow, direction, MAX_CONTENT) {
+                _ if messages.is_some() => messages.map(Messages::text).unwrap_or_default(),
                 Shown::Text(text) => text,
                 Shown::Binary => return Err("this body is binary".to_owned()),
                 Shown::None(why) => return Err(format!("this body is {why}")),
@@ -440,7 +445,7 @@ pub(crate) fn agent(parts: &Parts) -> String {
 }
 
 /// A flow that the client may see, without its secrets.
-pub(crate) fn flow(access: &Access, id: u64) -> Result<Flow, String> {
+pub(crate) fn flow(access: &Access, id: u64) -> Result<Seen, String> {
     let flow = access
         .store
         .read(id, |flow| access.is_visible(flow).then(|| flow.clone()));

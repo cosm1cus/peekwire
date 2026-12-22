@@ -1,9 +1,10 @@
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+use peekwire_engine::{Reverse, UpstreamKind};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -20,6 +21,80 @@ pub struct Settings {
     /// Hosts that an application does not accept our certificate for.
     pub rejected: Vec<RejectedHost>,
     pub ai: AiSettings,
+    /// Whether other devices can reach the proxy. They still have to be allowed.
+    pub network: bool,
+    pub upstream: UpstreamSettings,
+    pub reverse: Vec<ReverseSettings>,
+    /// For servers that ask for one.
+    pub certificates: Vec<CertificateSettings>,
+    /// `.proto` files and folders of them.
+    pub schemas: Vec<PathBuf>,
+}
+
+/// Another proxy to go through. Its password is kept in a file of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpstreamSettings {
+    pub enabled: bool,
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    /// Empty if it wants no login.
+    pub user: String,
+    /// Hosts that are reached without it.
+    pub direct: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyKind {
+    #[default]
+    Http,
+    Socks5,
+}
+
+impl From<ProxyKind> for UpstreamKind {
+    fn from(kind: ProxyKind) -> Self {
+        match kind {
+            ProxyKind::Http => Self::Http,
+            ProxyKind::Socks5 => Self::Socks5,
+        }
+    }
+}
+
+/// A port that stands in for a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReverseSettings {
+    pub port: u16,
+    pub target: String,
+}
+
+impl From<&ReverseSettings> for Reverse {
+    fn from(settings: &ReverseSettings) -> Self {
+        Self {
+            port: settings.port,
+            target: settings.target.clone(),
+        }
+    }
+}
+
+impl From<&Reverse> for ReverseSettings {
+    fn from(reverse: &Reverse) -> Self {
+        Self {
+            port: reverse.port,
+            target: reverse.target.trim().to_owned(),
+        }
+    }
+}
+
+/// A client certificate. It is kept in a file named after the id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateSettings {
+    pub id: u64,
+    /// The file it came from.
+    pub name: String,
+    /// The hosts that get it, such as `*.example.com`.
+    pub hosts: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +131,11 @@ impl Default for Settings {
             bypass: Vec::new(),
             rejected: Vec::new(),
             ai: AiSettings::default(),
+            network: false,
+            upstream: UpstreamSettings::default(),
+            reverse: Vec::new(),
+            certificates: Vec::new(),
+            schemas: Vec::new(),
         }
     }
 }
@@ -96,10 +176,29 @@ mod tests {
         let settings = Settings {
             port: 8888,
             bypass: vec!["*.bank.example".into()],
+            network: true,
+            upstream: UpstreamSettings {
+                kind: ProxyKind::Socks5,
+                host: "proxy.example".into(),
+                ..UpstreamSettings::default()
+            },
+            reverse: vec![ReverseSettings {
+                port: 8000,
+                target: "https://api.example".into(),
+            }],
+            certificates: vec![CertificateSettings {
+                id: 1,
+                name: "me.p12".into(),
+                hosts: "*".into(),
+            }],
+            schemas: vec!["protos".into()],
             ..Settings::default()
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), settings);
+        // As written by an earlier version.
+        fs::write(dir.path().join(FILE), r#"{"port":8888}"#).unwrap();
+        assert_eq!(Settings::load(dir.path()).port, 8888);
         fs::write(dir.path().join(FILE), "{").unwrap();
         assert_eq!(Settings::load(dir.path()), Settings::default());
         assert!(dir.path().join("settings.json.damaged").exists());

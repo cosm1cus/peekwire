@@ -1,9 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use peekwire_core::Rule;
-use peekwire_engine::{Decision, Direction, OutgoingRequest, Paused};
+use peekwire_engine::{Decision, Direction, OutgoingRequest, Paused, Reverse};
 use peekwire_mcp::Action;
 use peekwire_platform::{SystemProxy, Trust, install_trust, remove_trust};
+use peekwire_protocols::{Part, View, look, protobuf::Detail};
 use peekwire_store::{Changes, ContentNote, Shell, curl};
 use serde::Serialize;
 use tauri::{
@@ -13,10 +14,13 @@ use tauri::{
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::{
-    dto::{DraftDto, Edits, FlowDetail, MessageDto, PausedMessage, RulesDto, SendDto, WaitingDto},
+    dto::{
+        ConnectionsDto, DraftDto, Edits, FlowDetail, MessageDto, PausedMessage, PhoneAddress,
+        PhonesDto, RulesDto, SendDto, WaitingDto,
+    },
     files::{self, Opened, Saving},
     session::Session,
-    settings::{AiSettings, RejectedHost},
+    settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
 };
 
 type App<'a> = State<'a, Arc<Session>>;
@@ -24,6 +28,8 @@ type App<'a> = State<'a, Arc<Session>>;
 /// Rows sent at once, so that a long list arrives in pieces.
 const MAX_CHANGES: usize = 5_000;
 const MAX_MESSAGES: usize = 1_000;
+/// Of a body that is taken apart into messages.
+const MAX_VIEWED: usize = 16 * 1024 * 1024;
 const GONE: &str = "this request is no longer kept";
 
 #[tauri::command]
@@ -61,6 +67,53 @@ pub async fn body(app: App<'_>, id: u64, request: bool, limit: usize) -> Result<
     .await
 }
 
+/// What is in a body, if it is more than text. `chosen` is the type of its
+/// Protobuf messages.
+#[tauri::command]
+pub async fn view(
+    app: App<'_>,
+    id: u64,
+    request: bool,
+    chosen: Option<String>,
+) -> Result<Option<View>, String> {
+    let direction = if request {
+        Direction::ToServer
+    } else {
+        Direction::ToClient
+    };
+    blocking(&app, move |app| {
+        let flow = app.store.read(id, |flow| {
+            (
+                flow.raw_content(direction),
+                flow.method.clone(),
+                flow.url.clone(),
+                flow.headers(direction).to_vec(),
+            )
+        });
+        let (raw, method, url, headers) = flow.ok_or(GONE)?;
+        let content = raw.decode(MAX_VIEWED);
+        if content.note == ContentNote::Encoded {
+            return Ok(None);
+        }
+        let part = Part {
+            is_request: request,
+            method: &method,
+            url: &url,
+            headers: &headers,
+            body: &content.data,
+        };
+        let schemas = app.schemas.get();
+        Ok(look(&part, &schemas, chosen.as_deref(), Detail::Values))
+    })
+    .await
+}
+
+/// The names of all known types of messages.
+#[tauri::command]
+pub async fn message_types(app: App<'_>) -> Result<Vec<String>, String> {
+    blocking(&app, |app| Ok(app.schemas.get().messages())).await
+}
+
 /// Messages after the first `skip`, counting from the start of the socket.
 #[tauri::command]
 pub fn messages(app: App, id: u64, skip: u64) -> Vec<MessageDto> {
@@ -95,6 +148,10 @@ pub struct Status {
     bypass: Vec<String>,
     rejected: Vec<RejectedHost>,
     ai: AiStatus,
+    /// Other devices can reach the proxy.
+    network: bool,
+    /// The other proxy that everything goes through.
+    upstream: Option<String>,
     system_proxy: bool,
     system_proxy_supported: bool,
     certificate_path: String,
@@ -135,6 +192,10 @@ pub async fn status(app: App<'_>) -> Result<Status, String> {
                 token,
                 error,
             },
+            network: settings.network,
+            upstream: Some(settings.upstream)
+                .filter(|upstream| upstream.enabled)
+                .map(|upstream| format!("{}:{}", upstream.host, upstream.port)),
             system_proxy: app.is_system_proxy(),
             system_proxy_supported: SystemProxy::is_supported(),
             certificate_path: app.dir.join("ca.pem").display().to_string(),
@@ -177,6 +238,102 @@ pub async fn set_bypass(app: App<'_>, hosts: Vec<String>) -> Result<(), String> 
 #[tauri::command]
 pub async fn set_port(app: App<'_>, port: u16) -> Result<(), String> {
     app.set_port(port).await
+}
+
+#[tauri::command]
+pub async fn connections(app: App<'_>) -> Result<ConnectionsDto, String> {
+    blocking(&app, |app| Ok(ConnectionsDto::from(app))).await
+}
+
+/// `password` is `None` if it stays the same.
+#[tauri::command]
+pub async fn set_upstream(
+    app: App<'_>,
+    settings: UpstreamSettings,
+    password: Option<String>,
+) -> Result<(), String> {
+    blocking(&app, move |app| app.set_upstream(settings, password)).await
+}
+
+#[tauri::command]
+pub async fn set_reverse(app: App<'_>, reverse: Vec<ReverseSettings>) -> Result<(), String> {
+    let reverse: Vec<Reverse> = reverse.iter().map(Into::into).collect();
+    app.set_reverse(reverse).await
+}
+
+#[tauri::command]
+pub async fn add_client_certificate(
+    app: App<'_>,
+    path: PathBuf,
+    password: String,
+    hosts: String,
+) -> Result<(), String> {
+    blocking(&app, move |app| {
+        app.add_certificate(&path, &password, hosts)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_client_certificate(app: App<'_>, id: u64) -> Result<(), String> {
+    blocking(&app, move |app| app.remove_certificate(id)).await
+}
+
+/// Ask for files or folders with descriptions of messages, and read them.
+#[tauri::command]
+pub async fn add_schemas(window: WebviewWindow, app: App<'_>, folder: bool) -> Result<(), String> {
+    blocking(&app, move |app| {
+        let mut paths = app.settings().schemas;
+        for path in files::choose_schemas(&window, folder)? {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        app.set_schemas(paths)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_schema(app: App<'_>, path: PathBuf) -> Result<(), String> {
+    blocking(&app, move |app| {
+        let mut paths = app.settings().schemas;
+        paths.retain(|other| *other != path);
+        app.set_schemas(paths)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn phones(app: App<'_>) -> Result<PhonesDto, String> {
+    blocking(&app, |app| {
+        let on = app.settings().network;
+        let links = if on { app.phone_links() } else { Vec::new() };
+        let links = links.into_iter();
+        Ok(PhonesDto {
+            on,
+            addresses: links
+                .map(|(lan, link)| PhoneAddress::new(lan, link))
+                .collect(),
+            devices: app.devices().into_iter().map(Into::into).collect(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_network(app: App<'_>, on: bool) -> Result<(), String> {
+    app.set_network(on).await
+}
+
+#[tauri::command]
+pub fn allow_device(app: App, address: IpAddr) {
+    app.allow_device(address);
+}
+
+#[tauri::command]
+pub fn forget_device(app: App, address: IpAddr) {
+    app.forget_device(address);
 }
 
 #[tauri::command]
@@ -345,6 +502,11 @@ pub fn waiting(app: App) -> WaitingDto {
     WaitingDto {
         paused: paused.into_iter().map(Into::into).collect(),
         approvals: app.approvals.waiting(),
+        strangers: {
+            let devices = app.devices().into_iter();
+            let strangers = devices.filter(|device| !device.allowed);
+            strangers.map(Into::into).collect()
+        },
         rules: app.rules.revision(),
     }
 }

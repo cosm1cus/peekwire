@@ -9,6 +9,7 @@ mod act;
 mod approval;
 mod explain;
 mod filter;
+mod seen;
 mod server;
 mod tools;
 mod view;

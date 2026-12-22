@@ -19,7 +19,9 @@ peekwire-core = { path = "../../../crates/core" }
 peekwire-engine = { path = "../../../crates/engine" }
 peekwire-mcp = { path = "../../../crates/mcp" }
 peekwire-platform = { path = "../../../crates/platform" }
+peekwire-protocols = { path = "../../../crates/protocols" }
 peekwire-store = { path = "../../../crates/store" }
+qrcodegen = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
@@ -27,7 +29,7 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3"
