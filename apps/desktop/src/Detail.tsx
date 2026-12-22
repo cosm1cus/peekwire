@@ -273,6 +273,12 @@ function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: Explanation
             <p>{host} is on your list of hosts that are not decrypted.</p>
           )}
           {detail.tunnel === "notHttp" && <p>The content is not HTTP.</p>}
+          {detail.tunnel === "networkCheck" && (
+            <p>
+              Android checks here whether the Wi-Fi leads to the internet, and accepts only the
+              original certificate. Otherwise it would use mobile data.
+            </p>
+          )}
         </>
       );
       break;

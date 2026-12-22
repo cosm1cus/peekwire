@@ -41,6 +41,7 @@ use crate::{
     hosts::HostList,
     identity::{ClientIdentities, ServerTls},
     local::LocalPageLayer,
+    network_check::PassChecks,
     rejection::Rejections,
     reverse::{RebaseLayer, Reverse},
     rules::Rules,
@@ -248,10 +249,17 @@ pub async fn start(
             ConsumeErrLayer::trace_as_debug()
                 .into_layer(TlsPeekRouter::new(TlsAlone(tls.clone())).with_fallback(alone.clone())),
         ),
-        tunnel: Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
-            forward: forward(TunnelReason::Bypassed),
-            inner: TlsPeekRouter::new(tls.clone()).with_fallback(tunnelled),
-        })),
+        tunnel: Arc::new(
+            ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
+                forward: forward(TunnelReason::Bypassed),
+                inner: TlsPeekRouter::new(PassChecks {
+                    devices: config.devices.clone(),
+                    forward: forward(TunnelReason::NetworkCheck),
+                    inner: tls.clone(),
+                })
+                .with_fallback(tunnelled),
+            }),
+        ),
     };
     let socks = ServeSocks {
         open: connect.clone(),

@@ -127,6 +127,8 @@ pub enum TunnelReason {
     Rejected,
     /// The content is not HTTP.
     NotHttp,
+    /// A phone looked whether the network leads to the internet.
+    NetworkCheck,
 }
 
 #[derive(Debug, Clone)]

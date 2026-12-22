@@ -82,7 +82,7 @@ export interface FlowDetail extends Summary {
   } | null;
   phases: Record<PhaseName, number | null>;
   messagesEvicted: number;
-  tunnel: "bypassed" | "rejected" | "notHttp" | null;
+  tunnel: "bypassed" | "rejected" | "notHttp" | "networkCheck" | null;
   /** The method and address before rules changed them. */
   asked: [string, string] | null;
   rules: string[];

@@ -15,6 +15,7 @@ mod held;
 mod hosts;
 mod identity;
 mod local;
+mod network_check;
 mod pace;
 mod proxy;
 mod rejection;

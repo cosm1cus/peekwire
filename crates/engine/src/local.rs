@@ -220,7 +220,8 @@ Hostname <code>{server}</code>, port <code>{port}</code>. Tap Save.\
 Samsung: Settings, Security and privacy, More security settings, Install from phone storage, CA certificate.<br>\
 Other phones: search for “CA certificate” in Settings.<br>\
 Tap Install anyway and choose <b>peekwire-ca.crt</b>.</ol>\
-<p>The names differ a little between phones.</p>\
+<p>The names differ a little between phones. If the phone says that this Wi-Fi has no internet, \
+turn mobile data off for now. Otherwise its traffic takes that way.</p>\
 <p>Browsers accept it at once. Other apps do so only if their developer allows certificates that you installed.</p>";
 
 const AFTER: &str =

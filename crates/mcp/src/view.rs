@@ -251,6 +251,9 @@ pub(crate) fn tunnel_reason(reason: TunnelReason) -> &'static str {
             "this application kept refusing the PeekWire certificate, so its connections to this host are passed on without decrypting"
         }
         TunnelReason::NotHttp => "the content is not HTTP",
+        TunnelReason::NetworkCheck => {
+            "a phone checked whether the network leads to the internet, which works only with the original certificate"
+        }
     }
 }
 

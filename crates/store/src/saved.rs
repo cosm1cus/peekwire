@@ -123,6 +123,7 @@ enum Tunnel {
     Bypassed,
     Rejected,
     NotHttp,
+    NetworkCheck,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -287,6 +288,7 @@ impl From<&Flow> for Record {
                 TunnelReason::Bypassed => Tunnel::Bypassed,
                 TunnelReason::Rejected => Tunnel::Rejected,
                 TunnelReason::NotHttp => Tunnel::NotHttp,
+                TunnelReason::NetworkCheck => Tunnel::NetworkCheck,
             }),
             server: flow.server.as_ref().map(Into::into),
             started: nanos(
@@ -333,6 +335,7 @@ impl Record {
             Tunnel::Bypassed => TunnelReason::Bypassed,
             Tunnel::Rejected => TunnelReason::Rejected,
             Tunnel::NotHttp => TunnelReason::NotHttp,
+            Tunnel::NetworkCheck => TunnelReason::NetworkCheck,
         });
         flow.server = self.server.map(Into::into);
         flow.known_phases = self.known_phases;
