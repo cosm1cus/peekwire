@@ -133,10 +133,11 @@ const tauri: Backend = {
   setPort: (port) => invoke("set_port", { port }),
 };
 
-/** In a browser, during development, invented traffic takes the place of the real one. */
+/** In a browser, during development and in demo builds, invented traffic takes the place of the real one. */
 export async function connect(): Promise<Backend> {
   const params = new URLSearchParams(location.search);
-  if (import.meta.env.DEV && (!isTauri() || params.has("demo"))) {
+  const canInvent = import.meta.env.DEV || import.meta.env.MODE === "demo";
+  if (canInvent && (!isTauri() || params.has("demo"))) {
     return (await import("./demo")).demo(params);
   }
   return tauri;

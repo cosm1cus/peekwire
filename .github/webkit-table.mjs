@@ -1,5 +1,7 @@
 // Fills the list with 100,000 requests inside the app's own window on Linux and
-// checks that WebKitGTK stays quick. Needs WebKitWebDriver and `npm run dev`.
+// checks that WebKitGTK stays quick. Needs WebKitWebDriver and
+// `npm run demo`, not `dev`: React's development build is up to 100 times slower
+// here, because it compares whole lists for its profiler.
 import { spawn } from "node:child_process";
 
 const DRIVER = "http://127.0.0.1:4444";
@@ -52,29 +54,7 @@ const MEASURE = `
       await wait(10);
       latest = Math.max(latest, performance.now() - start - 10);
     }
-    // Temporary: is searching for two letters slow, and what avoids it?
-    const texts = Array.from({ length: 100_000 }, (_, id) => "https://api.shop.example/v2/products?page=" + id);
-    const mime = Array.from({ length: 100_000 }, () => "application/json");
-    const parts = [];
-    const time = (name, work) => {
-      const start = performance.now();
-      const found = work();
-      parts.push(name + ": " + Math.round(performance.now() - start) + " ms, " + found);
-    };
-    const count = (list, test) => list.reduce((sum, text) => sum + (test(text) ? 1 : 0), 0);
-    for (const term of ["a", "ca", "zz", "pa", "car", "cart"]) {
-      time("includes " + term, () => count(texts, (text) => text.includes(term)));
-      time("lower+includes " + term, () => count(texts, (text) => text.toLowerCase().includes(term)));
-      time("indexOf " + term, () => count(texts, (text) => text.indexOf(term) >= 0));
-      time("mime includes " + term, () => count(mime, (text) => text.includes(term)));
-      const pattern = new RegExp(term);
-      time("regex " + term, () => count(texts, (text) => pattern.test(text)));
-      const ignoreCase = new RegExp(term, "i");
-      time("regex i " + term, () => count(texts, (text) => ignoreCase.test(text)));
-    }
-    parts.push(navigator.userAgent);
     done({
-      parts,
       typeEach: type.map(Math.round),
       rows: document.querySelector(".count").textContent,
       scroll: median(scroll),
@@ -99,7 +79,7 @@ try {
   console.log(JSON.stringify(result, null, 1));
   await call("DELETE", session);
   if (!(parseInt(result.rows) >= 100_000)) throw new Error("the list is not full");
-  if (!(result.scroll < 100 && result.typeWorst < 1000 && result.blockedWorst < 500)) {
+  if (!(result.scroll < 100 && result.typeWorst < 500 && result.blockedWorst < 500)) {
     throw new Error("the list is too slow");
   }
 } finally {

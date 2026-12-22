@@ -1,6 +1,7 @@
 /target
 node_modules/
 /apps/desktop/dist/
+/apps/desktop/dist-demo/
 /apps/desktop/src-tauri/gen/
 *.pem
 *.key

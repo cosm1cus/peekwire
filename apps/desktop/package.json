@@ -8,6 +8,8 @@
     "check": "tsc",
     "test": "vitest run",
     "build": "tsc && vite build",
+    "demo:build": "vite build --mode demo --outDir dist-demo",
+    "demo": "vite preview --outDir dist-demo --port 1430 --strictPort",
     "tauri": "tauri"
   },
   "dependencies": {
