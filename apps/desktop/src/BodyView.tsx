@@ -48,7 +48,7 @@ export function BodyView({ backend, id, request, info, mime }: Props) {
   }
   if (!content) return <div className="body" />;
   const notes = [
-    info.kept < info.size && `Only the first ${size(info.kept)} were kept.`,
+    info.partial && `Only the first ${size(info.kept)} were kept.`,
     info.state === "broken" && "The transfer broke off.",
     content.note === "damaged" && "The compressed content is damaged. This is what could be read.",
     content.note === "encoded" && "Shown as sent, because its encoding is unknown.",

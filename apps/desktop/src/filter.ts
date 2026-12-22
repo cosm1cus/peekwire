@@ -8,9 +8,16 @@ export interface Query {
   /** Exact, chosen in the sidebar. */
   app: string | null;
   host: string | null;
+  source: string | null;
 }
 
-export const EMPTY_QUERY: Query = { text: "", category: "all", app: null, host: null };
+export const EMPTY_QUERY: Query = {
+  text: "",
+  category: "all",
+  app: null,
+  host: null,
+  source: null,
+};
 
 /** Rows without a known application are grouped under this name. */
 export const UNKNOWN_APP = "Unknown app";
@@ -44,6 +51,7 @@ export function compile(query: Query): Test {
   if (query.category !== "all") tests.push(category);
   if (query.app !== null) tests.push((f) => appOf(f) === query.app);
   if (query.host !== null) tests.push((f) => f.host === query.host);
+  if (query.source !== null) tests.push((f) => f.source === query.source);
   for (const term of query.text.toLowerCase().split(/\s+/)) {
     const negative = term.startsWith("-");
     const test = compileTerm(negative ? term.slice(1) : term);

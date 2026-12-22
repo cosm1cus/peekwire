@@ -29,6 +29,8 @@ export interface Summary {
   /** Milliseconds, once finished. */
   duration: number | null;
   error: string | null;
+  /** The file it was opened from. */
+  source: string | null;
 }
 
 export interface Changes {
@@ -42,6 +44,7 @@ export interface Changes {
 export interface BodyInfo {
   size: number;
   kept: number;
+  partial: boolean;
   state: "open" | "complete" | "broken";
   evicted: boolean;
 }
@@ -65,6 +68,7 @@ export interface FlowDetail extends Summary {
   } | null;
   phases: Record<PhaseName, number | null>;
   messagesEvicted: number;
+  tunnel: "bypassed" | "rejected" | "notHttp" | null;
 }
 
 export interface Message {
@@ -75,6 +79,57 @@ export interface Message {
   at: number;
 }
 
+/** An app that did not accept the certificate for a host, so it is no longer decrypted. */
+export interface RejectedHost {
+  host: string;
+  app: string | null;
+}
+
+/** The MCP server for AI clients. */
+export interface AiSettings {
+  enabled: boolean;
+  port: number;
+  hosts: string[];
+}
+
+/** One call of an AI client. */
+export interface AiAction {
+  time: number;
+  client: string;
+  tool: string;
+  arguments: string;
+  ok: boolean;
+  size: number;
+}
+
+export interface Draft {
+  method: string;
+  url: string;
+  headers: [string, string][];
+  /** `null` if the body can only be sent as it is. */
+  body: string | null;
+  http1Only: boolean;
+}
+
+export interface Outgoing extends Draft {
+  body: string;
+  /** Send the body of this recorded request instead. */
+  bodyOf: number | null;
+}
+
+export interface Saving {
+  format: "session" | "har";
+  /** Only these requests, or all. */
+  ids: number[] | null;
+  hideSecrets: boolean;
+}
+
+export interface Opened {
+  count: number;
+  first: number | null;
+  damaged: boolean;
+}
+
 export interface Status {
   version: string;
   address: string | null;
@@ -82,6 +137,8 @@ export interface Status {
   port: number;
   paused: boolean;
   bypass: string[];
+  rejected: RejectedHost[];
+  ai: AiSettings & { url: string | null; token: string | null; error: string | null };
   systemProxy: boolean;
   systemProxySupported: boolean;
   certificatePath: string;
@@ -110,6 +167,18 @@ export interface Backend {
   removeCertificate(): Promise<void>;
   setBypass(hosts: string[]): Promise<void>;
   setPort(port: number): Promise<void>;
+  decryptAgain(rejected: RejectedHost): Promise<void>;
+  setAi(settings: AiSettings): Promise<void>;
+  replaceAiToken(): Promise<void>;
+  aiLog(): Promise<AiAction[]>;
+  /** These two return the id of the new request. */
+  repeat(id: number): Promise<number>;
+  send(request: Outgoing): Promise<number>;
+  draft(id: number): Promise<Draft>;
+  copyCurl(id: number, powerShell: boolean): Promise<void>;
+  /** `null` if the user chose no file. */
+  saveTraffic(saving: Saving): Promise<number | null>;
+  openTraffic(): Promise<Opened | null>;
 }
 
 const NOTES: BodyNote[] = ["whole", "cut", "damaged", "encoded"];
@@ -131,6 +200,16 @@ const tauri: Backend = {
   removeCertificate: () => invoke("remove_certificate"),
   setBypass: (hosts) => invoke("set_bypass", { hosts }),
   setPort: (port) => invoke("set_port", { port }),
+  decryptAgain: ({ host, app }) => invoke("decrypt_again", { host, appName: app }),
+  setAi: ({ enabled, port, hosts }) => invoke("set_ai", { settings: { enabled, port, hosts } }),
+  replaceAiToken: () => invoke("replace_ai_token"),
+  aiLog: () => invoke("ai_log"),
+  repeat: (id) => invoke("repeat", { id }),
+  send: (request) => invoke("send", { request }),
+  draft: (id) => invoke("draft", { id }),
+  copyCurl: (id, powerShell) => invoke("copy_curl", { id, powerShell }),
+  saveTraffic: (saving) => invoke("save_traffic", { saving }),
+  openTraffic: () => invoke("open_traffic"),
 };
 
 /** In a browser, during development and in demo builds, invented traffic takes the place of the real one. */

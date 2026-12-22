@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import type { Actions } from "./App";
 import type { Backend, Status, Trust } from "./api";
 import type { Category, Query } from "./filter";
+import { Menu } from "./Menu";
 
 const CATEGORIES: [Category, string][] = [
   ["all", "All"],
@@ -25,6 +26,10 @@ interface Props {
   onQuery(query: Query): void;
   filterInput: RefObject<HTMLInputElement | null>;
   onSettings(): void;
+  onOpen(): void;
+  onSave(): void;
+  onCompose(): void;
+  onAi(): void;
 }
 
 export function Toolbar(props: Props) {
@@ -43,6 +48,16 @@ export function Toolbar(props: Props) {
         {paused ? "Paused" : "Recording"}
       </button>
       <button onClick={() => void actions.run(() => backend.clear())}>Clear</button>
+      <Menu
+        label="File"
+        items={[
+          ["Open…", props.onOpen],
+          ["Save…", props.onSave],
+        ]}
+      />
+      <button onClick={props.onCompose} title="Write a request and send it">
+        New request
+      </button>
       <input
         ref={props.filterInput}
         type="search"
@@ -71,6 +86,14 @@ export function Toolbar(props: Props) {
           Certificate not trusted
         </button>
       )}
+      <button
+        className={status?.ai.url ? "ai on" : "ai"}
+        title="Let an AI assistant read the recorded traffic"
+        onClick={props.onAi}
+      >
+        <i aria-hidden="true" />
+        AI access
+      </button>
       <button
         className="switch"
         role="switch"

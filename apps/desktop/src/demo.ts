@@ -20,7 +20,7 @@ function invent(id: number, started: number): Summary {
   const base = {
     id, host, app, started,
     kind: "http" as const, method: "GET", url: `https://${host}${path}`,
-    status: 200, requestSize: 0, messages: 0, error: null,
+    status: 200, requestSize: 0, messages: 0, error: null, source: null,
     responseSize: (id * 7919) % 180_000, duration: 8 + ((id * 37) % 900),
   };
   if (id % 41 === 0) {
@@ -77,7 +77,9 @@ export function demo(params: URLSearchParams): Backend {
   let trust: Trust = empty ? "untrusted" : "trusted";
   const status: Status = {
     version: "0.0.0-demo", address: "127.0.0.1:9090", error: null, port: 9090, paused: false,
-    bypass: [], systemProxy: !empty, systemProxySupported: true,
+    bypass: [], rejected: empty ? [] : [{ host: "claude.example", app: "Claude.exe" }],
+    ai: { enabled: false, port: 9091, hosts: [], url: null, token: null, error: null },
+    systemProxy: !empty, systemProxySupported: true,
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
   };
   if (rate > 0) {
@@ -88,7 +90,7 @@ export function demo(params: URLSearchParams): Backend {
   }
   const find = (id: number) => flows.find((flow) => flow.id === id);
   const info = (bytes: number): BodyInfo =>
-    ({ size: bytes, kept: bytes, state: "complete", evicted: false });
+    ({ size: bytes, kept: bytes, partial: false, state: "complete", evicted: false });
   const after = async (change: () => void, ms = 0) => {
     await new Promise((resolve) => setTimeout(resolve, ms));
     change();
@@ -129,10 +131,11 @@ export function demo(params: URLSearchParams): Backend {
           send: flow.status ? 0.3 : null, wait: flow.status ? total * 0.7 : null,
           receive: flow.status ? total * 0.3 : null,
         },
-        messagesEvicted: 0,
+        messagesEvicted: 0, tunnel: flow.kind === "tunnel" ? pick(["rejected", "bypassed", "notHttp"] as const, id) : null,
       };
     },
-    async body(id) {
+    async body(id, request) {
+      if (request) return { note: "whole", data: new TextEncoder().encode('{"made": "up"}') };
       const mime = find(id)?.mime ?? "";
       const text = mime.includes("json") ? JSON_BODY
         : mime.includes("svg") ? SVG
@@ -164,5 +167,44 @@ export function demo(params: URLSearchParams): Backend {
       status.port = port;
       status.address = `127.0.0.1:${port}`;
     }),
+    decryptAgain: ({ host, app }) => after(() => {
+      status.rejected = status.rejected.filter((r) => r.host !== host || r.app !== app);
+    }),
+    setAi: ({ enabled, port, hosts }) => after(() => {
+      status.ai = {
+        enabled, port, hosts, error: null, url: enabled ? `http://127.0.0.1:${port}/mcp` : null,
+        token: enabled ? "0123456789abcdef".repeat(4) : null,
+      };
+    }, 200),
+    replaceAiToken: () => after(() => { status.ai.token = "fedcba9876543210".repeat(4); }),
+    aiLog: async () => status.ai.enabled ? [
+      { time: Date.now() - 4000, client: "claude-code/2.1", tool: "explain_failure", arguments: '{"id":396}', ok: true, size: 1630 },
+      { time: Date.now() - 9000, client: "claude-code/2.1", tool: "find_requests", arguments: '{"status":"failed"}', ok: true, size: 2210 },
+    ] : [],
+    async repeat(id) {
+      const flow = find(id);
+      if (!flow) throw "this request is no longer kept";
+      flows.push({ ...flow, id: next, started: Date.now(), app: "PeekWire" });
+      return next++;
+    },
+    async send({ method, url }) {
+      if (!/^https?:\/\/[^/\s]+/.test(url)) throw "the address must look like https://example.com/path";
+      flows.push({ ...invent(1, Date.now()), id: next, method, url, host: new URL(url).hostname, app: "PeekWire" });
+      return next++;
+    },
+    async draft(id) {
+      const flow = find(id)!;
+      return {
+        method: flow.method, url: flow.url, http1Only: false, body: flow.requestSize > 0 ? '{"made": "up"}' : "",
+        headers: [["accept", "application/json"], ["user-agent", "Demo/1.0 (made up)"]],
+      };
+    },
+    copyCurl: (id) => navigator.clipboard.writeText(`curl '${find(id)?.url}'`),
+    saveTraffic: async ({ ids }) => ids?.length ?? flows.length,
+    async openTraffic() {
+      const first = next;
+      for (let i = 0; i < 20; i++) flows.push({ ...invent(next++, now - 86_400_000), source: "traffic.har" });
+      return { count: 20, first, damaged: false };
+    },
   };
 }

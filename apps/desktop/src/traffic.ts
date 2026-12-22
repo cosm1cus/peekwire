@@ -18,6 +18,8 @@ export interface View {
   total: number;
   apps: Group[];
   hosts: Group[];
+  /** Opened files. */
+  sources: Group[];
   query: Query;
   sort: Sort;
 }
@@ -43,6 +45,7 @@ export class Traffic {
     total: 0,
     apps: [],
     hosts: [],
+    sources: [],
     query: EMPTY_QUERY,
     sort: { key: "id", descending: false },
   };
@@ -135,10 +138,12 @@ export class Traffic {
     const rows: Summary[] = [];
     const apps = new Map<string, number>();
     const hosts = new Map<string, number>();
+    const sources = new Map<string, number>();
     for (const flow of this.flows) {
       const app = appOf(flow);
       apps.set(app, (apps.get(app) ?? 0) + 1);
       hosts.set(flow.host, (hosts.get(flow.host) ?? 0) + 1);
+      if (flow.source !== null) sources.set(flow.source, (sources.get(flow.source) ?? 0) + 1);
       if (matches(flow)) rows.push(flow);
     }
     const value = SORT_VALUE[sort.key];
@@ -149,6 +154,7 @@ export class Traffic {
       total: this.flows.length,
       apps: groups(apps),
       hosts: groups(hosts),
+      sources: groups(sources),
       query,
       sort,
     };

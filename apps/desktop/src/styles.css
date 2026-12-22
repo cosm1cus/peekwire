@@ -217,6 +217,49 @@ dialog label input { width: 100px; }
 dialog textarea { font: 12px/1.5 var(--mono); resize: vertical; }
 dialog p { margin: 6px 0; overflow-wrap: anywhere; }
 dialog footer { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+dialog h1:first-child { margin-top: 0; }
+dialog .check { display: flex; align-items: baseline; gap: 8px; font-weight: 400; margin-top: 8px; }
+dialog .check input { width: auto; margin: 0; translate: 0 1px; }
+dialog .check small { display: block; }
+dialog fieldset { border: 0; margin: 0 0 14px; padding: 0; }
+dialog legend { font-weight: 600; padding: 0; }
+dialog .error { color: var(--bad); }
+dialog.wide { width: min(620px, 94vw); }
+dialog.composer { width: min(760px, 94vw); }
+.address { display: flex; gap: 6px; }
+.address input { font: 12px/1.6 var(--mono); }
+.address input:first-child { width: 100px; }
+.address input:last-child { flex: 1; min-width: 0; }
+.title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.title h1 { margin: 0; }
+.entries { max-height: 150px; overflow-y: auto; }
+.entries li { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+.entries span { flex: 1; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.chips button { font: 11px var(--mono); padding: 2px 7px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.connect-modes { padding: 0; }
+.command { background: var(--raised); padding: 8px 10px; border-radius: 5px; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.log { max-height: 160px; overflow-y: auto; font-size: 12px; }
+.log li { display: flex; gap: 10px; align-items: baseline; padding: 1px 0; }
+.log time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.log b { font-weight: 500; }
+.log code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.log .refused b { color: var(--bad); }
+
+/* Menus */
+.menu { position: relative; }
+.menu > [role="menu"] {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 100%;
+  display: grid; padding: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 7px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+.detail-head .menu > [role="menu"] { left: auto; right: 0; }
+.menu [role="menuitem"] { background: none; text-align: left; }
+.menu [role="menuitem"]:is(:hover, :focus) { background: var(--raised); }
+.ai { display: flex; align-items: center; gap: 7px; }
+.ai i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ai.on i { background: var(--wire); }
+
 [aria-invalid="true"] { border-color: var(--bad); }
 
 .app { user-select: none; }

@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { Backend, FlowDetail, PhaseName, Summary } from "./api";
+import type { Backend, FlowDetail, PhaseName, RejectedHost, Summary } from "./api";
 import { BodyView } from "./BodyView";
 import { duration, size } from "./format";
+import { Menu } from "./Menu";
 import { Messages } from "./Messages";
 import { StatusLabel } from "./Table";
 
@@ -11,10 +12,16 @@ interface Props {
   flow: Summary;
   bypassed: boolean;
   onBypass(): void;
+  onDecryptAgain(rejected: RejectedHost): void;
+  /** Failures become a notice. */
+  onRun(work: () => Promise<void>): void;
+  onRepeat(): void;
+  onEdit(): void;
   onClose(): void;
 }
 
-export function Detail({ height, backend, flow, bypassed, onBypass, onClose }: Props) {
+export function Detail(props: Props) {
+  const { height, backend, flow, onRun } = props;
   const [detail, setDetail] = useState<FlowDetail | null>(null);
   const [gone, setGone] = useState(false);
 
@@ -32,11 +39,13 @@ export function Detail({ height, backend, flow, bypassed, onBypass, onClose }: P
   }, [backend, flow]);
 
   const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(flow.url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
+  const copy = (work: () => Promise<void>) =>
+    onRun(async () => {
+      await work();
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  const isHttp = flow.kind === "http";
 
   return (
     <section className="detail" style={{ height }} aria-label="Details">
@@ -44,8 +53,28 @@ export function Detail({ height, backend, flow, bypassed, onBypass, onClose }: P
         <StatusLabel flow={flow} />
         <b>{flow.method}</b>
         <code title={flow.url}>{flow.url}</code>
-        <button onClick={() => void copy()}>{copied ? "Copied" : "Copy URL"}</button>
-        <button onClick={onClose} aria-label="Close the details">
+        {isHttp && (
+          <>
+            <button onClick={props.onRepeat} title="Send the same request again">
+              Repeat
+            </button>
+            <button onClick={props.onEdit} title="Change the request and send it">
+              Edit
+            </button>
+          </>
+        )}
+        <Menu
+          label={copied ? "Copied" : "Copy"}
+          items={[
+            ["URL", () => copy(() => navigator.clipboard.writeText(flow.url))],
+            isHttp && ["cURL command", () => copy(() => backend.copyCurl(flow.id, false))],
+            isHttp && [
+              "cURL command for PowerShell",
+              () => copy(() => backend.copyCurl(flow.id, true)),
+            ],
+          ]}
+        />
+        <button onClick={props.onClose} aria-label="Close the details">
           ✕
         </button>
       </div>
@@ -55,22 +84,26 @@ export function Detail({ height, backend, flow, bypassed, onBypass, onClose }: P
         <Content
           backend={backend}
           detail={detail}
-          bypassed={bypassed}
-          onBypass={onBypass}
+          bypassed={props.bypassed}
+          onBypass={props.onBypass}
+          onDecryptAgain={props.onDecryptAgain}
         />
       ) : null}
     </section>
   );
 }
 
-type ContentProps = Pick<Props, "backend" | "bypassed" | "onBypass"> & { detail: FlowDetail };
+type ExplanationProps = Pick<Props, "bypassed" | "onBypass" | "onDecryptAgain"> & {
+  detail: FlowDetail;
+};
 
-function Content({ backend, detail, bypassed, onBypass }: ContentProps) {
+function Content({ backend, ...props }: ExplanationProps & Pick<Props, "backend">) {
+  const { detail } = props;
   const hasExchange = detail.kind === "http" || detail.kind === "webSocket";
   return (
     <>
       <Facts detail={detail} />
-      <Explanation detail={detail} bypassed={bypassed} onBypass={onBypass} />
+      <Explanation {...props} />
       {hasExchange && (
         <div className="sides">
           <Side title="Request" request backend={backend} detail={detail} />
@@ -131,7 +164,7 @@ function Facts({ detail }: { detail: FlowDetail }) {
 }
 
 /** What failed, in words, and what can be done about it. */
-function Explanation({ detail, bypassed, onBypass }: Omit<ContentProps, "backend">) {
+function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: ExplanationProps) {
   const host = <code>{detail.host}</code>;
   const never = bypassed ? (
     <p>{host} is no longer decrypted. Try again in the app.</p>
@@ -179,10 +212,27 @@ function Explanation({ detail, bypassed, onBypass }: Omit<ContentProps, "backend
       break;
     case "tunnel":
       text = (
-        <p>
-          Passed on without being decrypted: {size(detail.requestSize)} sent,{" "}
-          {size(detail.responseSize)} received.
-        </p>
+        <>
+          <p>
+            Passed on without being decrypted: {size(detail.requestSize)} sent,{" "}
+            {size(detail.responseSize)} received.
+          </p>
+          {detail.tunnel === "rejected" && (
+            <>
+              <p>
+                {detail.app ?? "The app"} refused PeekWire’s certificate for {host} several times.
+                So that it keeps working, its connections to this host are left alone.
+              </p>
+              <button onClick={() => onDecryptAgain({ host: detail.host, app: detail.app })}>
+                Decrypt again
+              </button>
+            </>
+          )}
+          {detail.tunnel === "bypassed" && (
+            <p>{host} is on your list of hosts that are not decrypted.</p>
+          )}
+          {detail.tunnel === "notHttp" && <p>The content is not HTTP.</p>}
+        </>
       );
       break;
     default:

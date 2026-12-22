@@ -1,7 +1,15 @@
 import { expect, test } from "vitest";
 import type { Changes, Summary } from "./api";
 import { compile, EMPTY_QUERY, pathOf, type Query } from "./filter";
-import { duration, hexLine, isText, prettyJson, size } from "./format";
+import {
+  duration,
+  formatHeaders,
+  hexLine,
+  isText,
+  parseHeaders,
+  prettyJson,
+  size,
+} from "./format";
 import { Traffic } from "./traffic";
 
 const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
@@ -19,6 +27,7 @@ const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
   started: 0,
   duration: 1,
   error: null,
+  source: null,
   ...change,
 });
 
@@ -155,4 +164,26 @@ test("text and binary content", () => {
     hex: `33${" ".repeat(46)}`,
     text: "3",
   });
+});
+
+test("headers are edited as text", () => {
+  const text = "Accept: */*\n\nX-Time: 10:30 \nx-empty:";
+  expect(parseHeaders(text)).toEqual({
+    headers: [
+      ["Accept", "*/*"],
+      ["X-Time", "10:30"],
+      ["x-empty", ""],
+    ],
+    wrong: null,
+  });
+  expect(parseHeaders("a: b\nno colon\n: c").wrong).toBe(2);
+  expect(formatHeaders([["A", "b"]])).toBe("A: b");
+});
+
+test("opened files are listed and can be chosen", () => {
+  const traffic = new Traffic();
+  traffic.apply(changes([flow(1), flow(2, { source: "a.har" }), flow(3, { source: "a.har" })]));
+  traffic.setQuery({ ...EMPTY_QUERY, source: "a.har" });
+  expect(traffic.getView().sources).toEqual([{ name: "a.har", count: 2 }]);
+  expect(traffic.getView().rows.map((row) => row.id)).toEqual([2, 3]);
 });

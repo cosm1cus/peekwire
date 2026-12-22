@@ -12,6 +12,14 @@ export function Sidebar({ width, view, onQuery }: Props) {
   const { query } = view;
   return (
     <nav className="sidebar" style={{ width }} aria-label="Sources">
+      {view.sources.length > 0 && (
+        <Groups
+          title="Files"
+          groups={view.sources}
+          chosen={query.source}
+          onChoose={(source) => onQuery({ ...query, source })}
+        />
+      )}
       <Groups
         title="Apps"
         groups={view.apps}

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AiDialog } from "./AiDialog";
 import type { Backend, Status, Trust } from "./api";
+import { Composer } from "./Composer";
 import { Detail } from "./Detail";
 import { EMPTY_QUERY } from "./filter";
+import { SaveDialog } from "./SaveDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Setup } from "./Setup";
 import { Sidebar } from "./Sidebar";
@@ -16,13 +19,15 @@ export interface Actions {
   busy: boolean;
 }
 
+type Open = "settings" | "ai" | "save" | { compose: number | null };
+
 export function App({ backend }: { backend: Backend }) {
   const [traffic] = useState(() => new Traffic());
   const view = useSyncExternalStore(traffic.subscribe, traffic.getView);
   const [status, setStatus] = useState<Status | null>(null);
   const [trust, setTrust] = useState<Trust | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [open, setOpen] = useState<Open | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const filterInput = useRef<HTMLInputElement>(null);
@@ -81,6 +86,27 @@ export function App({ backend }: { backend: Backend }) {
   const actions: Actions = { run, busy };
   const flow = selected === null ? undefined : traffic.get(selected);
 
+  const close = () => setOpen(null);
+  /** Show a request that was just sent, whatever the filter says. */
+  const show = (id: number) => {
+    const { rows, query } = traffic.getView();
+    const isHidden = rows.length > 0 && query !== EMPTY_QUERY;
+    if (isHidden) traffic.setQuery(EMPTY_QUERY);
+    setSelected(id);
+  };
+
+  const openFile = () =>
+    run(async () => {
+      const opened = await backend.openTraffic();
+      if (!opened) return;
+      if (opened.damaged) {
+        setNotice(`The end of this file is missing. ${opened.count} requests could be read.`);
+      } else if (opened.count === 0) {
+        setNotice("There are no requests in this file.");
+      }
+      traffic.setQuery(EMPTY_QUERY);
+    });
+
   const bypass = (host: string) =>
     run(() => backend.setBypass([...new Set([...(status?.bypass ?? []), host])]));
 
@@ -94,7 +120,11 @@ export function App({ backend }: { backend: Backend }) {
         query={view.query}
         onQuery={(query) => traffic.setQuery(query)}
         filterInput={filterInput}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => setOpen("settings")}
+        onOpen={() => void openFile()}
+        onSave={() => setOpen("save")}
+        onCompose={() => setOpen({ compose: null })}
+        onAi={() => setOpen("ai")}
       />
       {(notice ?? status?.error) && (
         <div className="notice" role="alert">
@@ -102,7 +132,7 @@ export function App({ backend }: { backend: Backend }) {
           {notice ? (
             <button onClick={() => setNotice(null)}>Dismiss</button>
           ) : (
-            <button onClick={() => setSettingsOpen(true)}>Change port</button>
+            <button onClick={() => setOpen("settings")}>Change port</button>
           )}
         </div>
       )}
@@ -140,20 +170,48 @@ export function App({ backend }: { backend: Backend }) {
                 flow={flow}
                 bypassed={status?.bypass.includes(flow.host) ?? false}
                 onBypass={() => void bypass(flow.host)}
+                onDecryptAgain={(rejected) => void run(() => backend.decryptAgain(rejected))}
+                onRun={(work) => void run(work)}
+                onRepeat={() => void run(async () => show(await backend.repeat(flow.id)))}
+                onEdit={() => setOpen({ compose: flow.id })}
                 onClose={() => setSelected(null)}
               />
             </>
           )}
         </main>
       </div>
-      {settingsOpen && status && (
+      {open === "settings" && status && (
         <SettingsDialog
           backend={backend}
           actions={actions}
           status={status}
           trust={trust}
-          onClose={() => setSettingsOpen(false)}
+          onClose={close}
         />
+      )}
+      {open === "ai" && status && (
+        <AiDialog
+          backend={backend}
+          actions={actions}
+          status={status}
+          hosts={view.hosts}
+          onClose={close}
+        />
+      )}
+      {open === "save" && (
+        <SaveDialog
+          total={view.total}
+          rows={view.rows}
+          onSave={(saving) =>
+            void run(async () => {
+              await backend.saveTraffic(saving);
+            })
+          }
+          onClose={close}
+        />
+      )}
+      {typeof open === "object" && open !== null && (
+        <Composer backend={backend} from={open.compose} onSent={show} onClose={close} />
       )}
     </div>
   );

@@ -107,3 +107,24 @@ export function hexLine(data: Uint8Array, line: number): { offset: string; hex: 
     text: bytes.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : "·")).join(""),
   };
 }
+
+/** One header per line. */
+export const formatHeaders = (headers: [string, string][]) =>
+  headers.map(([name, value]) => `${name}: ${value}`).join("\n");
+
+/** `wrong` is the first line that is not a header, counted from 1. */
+export function parseHeaders(text: string): {
+  headers: [string, string][];
+  wrong: number | null;
+} {
+  const headers: [string, string][] = [];
+  let wrong: number | null = null;
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim() === "") return;
+    // Names of HTTP/2 can begin with a colon, but nobody can set those.
+    const [, name, value] = /^([^\s:]+)\s*:\s*(.*?)\s*$/.exec(line) ?? [];
+    if (name === undefined || value === undefined) wrong ??= index + 1;
+    else headers.push([name, value]);
+  });
+  return { headers, wrong };
+}

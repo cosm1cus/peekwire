@@ -62,6 +62,31 @@ export function SettingsDialog({ backend, actions, status, trust, onClose }: Pro
           One per line. Use this for apps that accept only their own certificate. It applies to new
           connections.
         </p>
+        {status.rejected.length > 0 && (
+          <>
+            <h2>Apps that refuse the certificate</h2>
+            <p className="hint">
+              They refused it several times, so PeekWire leaves these connections alone. Other apps
+              are still decrypted for the same hosts.
+            </p>
+            <ul className="entries">
+              {status.rejected.map((rejected) => (
+                <li key={`${rejected.app} ${rejected.host}`}>
+                  <span>
+                    <code>{rejected.host}</code> <small>{rejected.app ?? "Unknown app"}</small>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={actions.busy}
+                    onClick={() => void actions.run(() => backend.decryptAgain(rejected))}
+                  >
+                    Decrypt again
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <h2>Root certificate</h2>
         <p>
           {trusted ? "Trusted on this computer." : "Not trusted yet, so encrypted pages fail."}
