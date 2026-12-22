@@ -80,6 +80,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           PEEKWIRE_DATA_DIR: ${{ runner.temp }}/table
+          TAURI_WEBVIEW_AUTOMATION: true
         run: |
           npm --prefix apps/desktop run dev &
           xvfb-run -s "-screen 0 1400x900x24" node .github/webkit-table.mjs
