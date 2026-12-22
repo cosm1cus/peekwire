@@ -4,6 +4,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     process::Command,
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -12,7 +13,7 @@ use peekwire_engine::{Event, FlowId, Header, Recorder};
 use peekwire_store::{Shell, Store, curl};
 
 /// Runs a command and returns what the server received.
-fn sent(program: &str, shell: Shell, body: &str) -> Option<(String, String)> {
+fn sent(program: &str, shell: Shell, before: &str, body: &str) -> Option<(String, String)> {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/a?b=[1]&c=it's\"$x", server.local_addr().unwrap());
     let store = Store::default();
@@ -34,6 +35,7 @@ fn sent(program: &str, shell: Shell, body: &str) -> Option<(String, String)> {
         data: body.to_owned().into(),
     });
     let command = store.read(1, |flow| curl(flow, shell)).unwrap().unwrap();
+    let command = format!("{before}{command}");
 
     let mut run = Command::new(program);
     match shell {
@@ -49,8 +51,12 @@ fn sent(program: &str, shell: Shell, body: &str) -> Option<(String, String)> {
             ])
         }
     };
+    // A console of its own, because some of these change its encoding.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000);
     let mut child = run.spawn().ok()?;
-    let received = thread::spawn(move || {
+    let (send, received) = mpsc::channel();
+    thread::spawn(move || {
         let (mut stream, _) = server.accept().unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -69,7 +75,7 @@ fn sent(program: &str, shell: Shell, body: &str) -> Option<(String, String)> {
                     stream
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                         .unwrap();
-                    return parts;
+                    return send.send(parts).unwrap();
                 }
             }
             let count = stream.read(&mut buffer).unwrap();
@@ -77,8 +83,12 @@ fn sent(program: &str, shell: Shell, body: &str) -> Option<(String, String)> {
             data.extend_from_slice(&buffer[..count]);
         }
     });
+    let received = received.recv_timeout(Duration::from_secs(30));
+    if received.is_err() {
+        let _ = child.kill();
+    }
     assert!(child.wait().unwrap().success());
-    Some(received.join().unwrap())
+    Some(received.expect("no request arrived"))
 }
 
 const BODIES: [&str; 5] = [
@@ -89,9 +99,9 @@ const BODIES: [&str; 5] = [
     "Чай \u{1f375}",
 ];
 
-fn check(program: &str, shell: Shell) {
+fn check(program: &str, shell: Shell, before: &str) {
     for body in BODIES {
-        let Some((head, content)) = sent(program, shell, body) else {
+        let Some((head, content)) = sent(program, shell, before, body) else {
             eprintln!("{program} is not here");
             return;
         };
@@ -101,20 +111,35 @@ fn check(program: &str, shell: Shell) {
     }
 }
 
+#[cfg(windows)]
+const UTF_8: &str = "[Console]::InputEncoding = [Text.Encoding]::UTF8\n";
+
 #[test]
 #[cfg(windows)]
 fn windows_power_shell() {
-    check("powershell", Shell::PowerShell);
+    check("powershell", Shell::PowerShell, "");
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_power_shell_in_a_utf_8_console() {
+    check("powershell", Shell::PowerShell, UTF_8);
 }
 
 #[test]
 #[cfg(windows)]
 fn power_shell() {
-    check("pwsh", Shell::PowerShell);
+    check("pwsh", Shell::PowerShell, "");
+}
+
+#[test]
+#[cfg(windows)]
+fn power_shell_in_a_utf_8_console() {
+    check("pwsh", Shell::PowerShell, UTF_8);
 }
 
 #[test]
 #[cfg(unix)]
 fn bash() {
-    check("bash", Shell::Posix);
+    check("bash", Shell::Posix, "");
 }

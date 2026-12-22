@@ -128,7 +128,13 @@ fn posix(parts: &[Part]) -> Result<String, String> {
 /// options from its input instead, where only its own rules apply. No line can
 /// end the text, because each begins with the name of an option.
 fn power_shell(parts: &[Part]) -> Result<String, String> {
-    let mut out = String::from("& { $OutputEncoding = [Text.UTF8Encoding]::new($false); @'\n");
+    // In a UTF-8 console, Windows PowerShell begins the text with a byte order
+    // mark, which curl takes for a part of the first option. The encoding of the
+    // console decides about it, so that is replaced for a moment.
+    let mut out = String::from(
+        "& { $OutputEncoding = [Text.UTF8Encoding]::new($false); $was = [Console]::InputEncoding; \
+         [Console]::InputEncoding = $OutputEncoding; try { @'\n",
+    );
     for (name, value) in parts {
         out.push_str(name);
         if let Some(value) = value {
@@ -149,7 +155,7 @@ fn power_shell(parts: &[Part]) -> Result<String, String> {
         out.push('\n');
     }
     // Without the extension, old versions run something else.
-    out.push_str("'@ | curl.exe -K - }");
+    out.push_str("'@ | curl.exe -K - } finally { [Console]::InputEncoding = $was } }");
     Ok(out)
 }
 
@@ -196,8 +202,9 @@ mod tests {
         );
         assert_eq!(
             curl(&get, Shell::PowerShell).unwrap(),
-            "& { $OutputEncoding = [Text.UTF8Encoding]::new($false); @'\nurl = \"https://a.b/?q=it's\"\n\
-             compressed\nheader = \"X-Empty;\"\n'@ | curl.exe -K - }"
+            "& { $OutputEncoding = [Text.UTF8Encoding]::new($false); $was = [Console]::InputEncoding; \
+             [Console]::InputEncoding = $OutputEncoding; try { @'\nurl = \"https://a.b/?q=it's\"\n\
+             compressed\nheader = \"X-Empty;\"\n'@ | curl.exe -K - } finally { [Console]::InputEncoding = $was } }"
         );
         let put = flow("PUT", "https://a.b/", &[("Content-Length", "2")], b"\xff'");
         assert_eq!(
