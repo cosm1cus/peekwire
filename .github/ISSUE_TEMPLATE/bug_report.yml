@@ -1,0 +1,34 @@
+name: Bug report
+description: Something doesn't work, or traffic is missing or changed.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: |
+        What you did, what you expected, and what happened instead.
+        Remove tokens, cookies and personal data from any traffic you paste.
+      placeholder: |
+        Opened https://example.com in Firefox through the proxy. The page loads, but no request appears.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PeekWire version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: Windows 11 24H2 / macOS 15.2 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: App that sent the traffic
+      placeholder: Firefox 146, curl 8.17, an Android app
