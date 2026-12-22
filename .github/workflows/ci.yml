@@ -42,7 +42,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Runs started by hand keep their build, too: main does not have all dependencies yet.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -131,7 +132,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Runs started by hand keep their build, too: main does not have all dependencies yet.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
       - name: Desktop settings and certificate tools
         if: matrix.os == 'ubuntu-latest'
         run: |

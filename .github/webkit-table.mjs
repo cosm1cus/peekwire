@@ -52,23 +52,49 @@ const MEASURE = `
       await wait(10);
       latest = Math.max(latest, performance.now() - start - 10);
     }
-    // Temporary: what makes the first search slow?
-    const flows = Array.from({ length: 100_000 }, (_, id) => ({
-      id, url: "https://api.shop.example/v2/products?page=" + id, method: "GET", app: "Chrome",
-    }));
-    const time = (work) => {
+    // Temporary: which part of a key press is slow, and is it always?
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+    const steps = async (text, place) => {
+      if (place !== undefined) scroller.scrollTop = place * scroller.scrollHeight;
+      await wait(200);
+      const at = [performance.now()];
+      const lap = () => at.push(performance.now());
+      const scrollTop = Math.round(scroller.scrollTop);
+      set.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      lap();
+      void document.body.offsetHeight;
+      lap();
+      await wait(0);
+      lap();
+      await nextFrame();
+      lap();
+      const spent = at.slice(1).map((time, i) => Math.round(time - at[i]));
+      return [text, scrollTop, "event/layout/timer/frame", ...spent, document.querySelector(".count").textContent].join(" ");
+    };
+    const parts = [];
+    for (const place of [0, 0.85, 0.85, 1]) {
+      parts.push("-- from " + place);
+      parts.push(await steps("", place), await steps("c", place), await steps("ca", undefined));
+      parts.push(await steps("cart", undefined), await steps("", undefined));
+    }
+    // The same change of height without React or rows.
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;inset:0;overflow-y:scroll;background:white";
+    const tall = box.appendChild(document.createElement("div"));
+    document.body.append(box);
+    for (const height of [2600000, 2100000, 160000, 2600000]) {
+      tall.style.height = height + "px";
+      box.scrollTop = height * 0.85;
+      await nextFrame();
       const start = performance.now();
-      work();
-      return Math.round(performance.now() - start);
-    };
-    const cache = new WeakMap();
-    const text = (flow) => [flow.method, flow.url, flow.app].join(" ").toLowerCase();
-    const parts = {
-      join: time(() => flows.filter((flow) => text(flow).includes("cart"))),
-      weakMap: time(() => flows.forEach((flow) => cache.set(flow, "x"))),
-      weakMapWithText: time(() => flows.forEach((flow) => cache.set(flow, text(flow)))),
-      fields: time(() => flows.filter((f) => f.url.toLowerCase().includes("cart"))),
-    };
+      tall.style.height = height * 0.8 + "px";
+      void box.offsetHeight;
+      const layout = performance.now() - start;
+      await nextFrame();
+      parts.push("plain box " + height + ": " + Math.round(layout) + " " + Math.round(performance.now() - start));
+    }
+    box.remove();
     done({
       parts,
       typeEach: type.map(Math.round),
@@ -92,7 +118,7 @@ try {
   await call("POST", `${session}/url`, { url: "http://localhost:1430/?rows=100000&rate=200&demo" });
   await pause(5000);
   const result = await call("POST", `${session}/execute/async`, { script: MEASURE, args: [] });
-  console.log(result);
+  console.log(JSON.stringify(result, null, 1));
   await call("DELETE", session);
   if (!(parseInt(result.rows) >= 100_000)) throw new Error("the list is not full");
   if (!(result.scroll < 100 && result.typeWorst < 1000 && result.blockedWorst < 500)) {
