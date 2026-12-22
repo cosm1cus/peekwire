@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Rules that change traffic: Allow, Block, Map Remote, Map Local, No Caching, Rewrite, Script,
+  Breakpoint, DNS and Throttle. They work together in a fixed order. A rule can start from a
+  recorded request.
+- Breakpoints: look at a request or response, change it, and let it go on or stop it.
+- The details of a request show which rules changed it and what the app had asked for.
+- AI clients can make rules, continue paused requests and send requests. PeekWire asks you each time.
+
 ## 0.1.0 (2026-12-22)
 
 - Send a request again, edit it first, or write a new one. Copy it as a cURL command.

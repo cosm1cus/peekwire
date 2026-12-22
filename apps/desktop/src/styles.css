@@ -212,12 +212,17 @@ input, textarea {
 dialog { width: min(480px, 92vw); border: 1px solid var(--line); border-radius: 10px; padding: 20px; background: var(--panel); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 dialog h1 { font-size: 17px; margin-bottom: 14px; }
+dialog h1:focus { outline: none; }
 dialog h2 { font-size: 13px; margin: 18px 0 4px; }
 dialog label { display: grid; gap: 4px; font-weight: 600; margin-top: 12px; }
 dialog label input { width: 100px; }
 dialog textarea { font: 12px/1.5 var(--mono); resize: vertical; }
 dialog p { margin: 6px 0; overflow-wrap: anywhere; }
-dialog footer { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
+/* Stays in view when the rest has to scroll. */
+dialog footer {
+  position: sticky; bottom: -20px; z-index: 1; background: var(--panel);
+  display: flex; align-items: center; gap: 8px; margin: 8px 0 -20px; padding: 12px 0 20px;
+}
 dialog h1:first-child { margin-top: 0; }
 dialog .check { display: flex; align-items: baseline; gap: 8px; font-weight: 400; margin-top: 8px; }
 dialog .check input { width: auto; margin: 0; translate: 0 1px; }
@@ -227,6 +232,7 @@ dialog legend { font-weight: 600; padding: 0; }
 dialog .error { color: var(--bad); }
 dialog.wide { width: min(620px, 94vw); }
 dialog.composer { width: min(760px, 94vw); }
+dialog.composer textarea { max-height: 30vh; }
 .address { display: flex; gap: 6px; }
 .address input { font: 12px/1.6 var(--mono); }
 .address input:first-child { width: 100px; }

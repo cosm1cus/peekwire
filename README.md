@@ -12,8 +12,8 @@
   <a href="https://ko-fi.com/cosm1cus"><img src="https://img.shields.io/badge/Ko--fi-support-7c3aed?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
-**Status: early.** You can watch traffic, send requests again, save it and let an AI assistant read
-it. Rules that change traffic on its way come next.
+**Status: early.** You can watch traffic, change it with rules, send requests again, save it and let
+an AI assistant work with it. gRPC, phones and a command line come next.
 See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian).
 
 ## What works
@@ -26,14 +26,34 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 - Sends a request again, as it was or edited, and copies it as a cURL command.
 - Saves and opens sessions and HAR files. Tokens, cookies and passwords are hidden unless you choose
   otherwise.
+- Changes traffic with [rules](#rules), and stops it at breakpoints so that you can edit it.
 - Explains failed connections, and can leave chosen hosts encrypted. If an app keeps refusing the
   certificate for a host, PeekWire leaves that connection alone and tells you.
-- Lets an AI assistant find requests and explain failures, over [MCP](#let-your-ai-read-the-traffic).
+- Lets an AI assistant find requests, explain failures and, if you allow it each time, make rules and
+  send requests, over [MCP](#let-your-ai-work-with-the-traffic).
 
 Its certificate is made on your computer, and the key stays there. The proxy only accepts
 connections from the same computer.
 
-## Let your AI read the traffic
+## Rules
+
+Open **Rules**, or choose a request and then **Rule**. Rules work in this order, whatever order you
+make them in:
+
+| Rule | What it does |
+|---|---|
+| Allow, Block | Lets only matching requests through, or refuses them |
+| Map Remote, Map Local | Sends requests to another server, or answers from a text, a file or a folder |
+| No Caching | Always gets a fresh copy from the server |
+| Rewrite | Changes headers, bodies, addresses, query parameters or the status |
+| Script | Changes messages with JavaScript: `onRequest(request)` and `onResponse(response, request)` |
+| Breakpoint | Stops messages until you continue, change or stop them |
+| DNS, Throttle | Reaches a host at another IP address, or slows the network down |
+
+An address such as `api.example.com/users/*` says which requests a rule is about. There is no limit
+on the number of rules. They are kept in one readable file, `rules.json`.
+
+## Let your AI work with the traffic
 
 Open **AI access**, choose the hosts it may see and turn it on. PeekWire then shows a command like
 this one for Claude Code, and settings for other assistants:
@@ -44,8 +64,12 @@ claude mcp add --transport http peekwire http://127.0.0.1:9091/mcp --header "Aut
 
 Then ask: *which of my requests failed, and why?*
 
+Or: *repeat the failed order with the right quantity*, or *answer /api/user with an empty list*.
+
 It is off until you turn it on, needs a token and answers only on this computer. An assistant can
-read and wait for requests, but not send or change them. It sees no request to a host that you did not choose.
+read and wait for requests on its own. Before it makes a rule, sends a request or continues a paused
+one, PeekWire shows you exactly what will happen, and nothing happens until you allow it. It sees no
+request to a host that you did not choose, and cannot change the rules that you made.
 Cookies, and tokens and passwords that PeekWire recognises by their names, are replaced with
 `HIDDEN`. The window lists everything it asked for. What it reads usually goes to its provider.
 

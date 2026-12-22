@@ -527,7 +527,8 @@ impl Tools {
         let paused = paused.iter().find(|paused| paused.id == wanted.pause_id);
         let paused = paused.ok_or("nothing with this pause_id is waiting")?;
         let decision = decision(paused, &wanted)?;
-        let url = &paused.request.url;
+        // The title ends up in the log.
+        let url = secret::hide_url(&paused.request.url);
         let what = match paused.response {
             Some(_) => "response from",
             None => "request to",
@@ -553,7 +554,7 @@ impl Tools {
         let approval = Approval {
             id: 0,
             client: agent(&parts),
-            title: format!("{verb} the paused {what} {}", cut(url, 200)),
+            title: format!("{verb} the paused {what} {}", cut(&url, 200)),
             details,
             warning: None,
         };
