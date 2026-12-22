@@ -1806,6 +1806,7 @@ dependencies = [
  "aws-lc-rs",
  "netstat2",
  "peekwire-engine",
+ "peekwire-store",
  "rustls-pki-types",
  "schannel",
  "serde",
@@ -1813,6 +1814,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "windows-sys 0.101.0",
 ]
 
