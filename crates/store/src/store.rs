@@ -3,12 +3,15 @@ use std::{
     ops::Bound,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
-use peekwire_engine::{BodyOutcome, ClientId, Event, FlowId, Recorder, ServerUse, Target, TlsSide};
+use peekwire_engine::{
+    BodyOutcome, ClientId, Event, FlowId, Opened, Recorder, ServerUse, Target, TlsSide,
+};
 use serde::Serialize;
 
-use crate::flow::{Flow, FlowKind, Message, Summary, header, message_cost};
+use crate::flow::{Flow, FlowKind, Message, Summary, Timing, header, message_cost};
 
 /// The application behind a client connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,24 +258,30 @@ impl Store {
                 });
                 state.content += kept;
             }
+            Event::WebSocketClosed { id } => state.update(id, Flow::finish),
             Event::ConnectFailed {
                 id,
                 client,
                 target,
                 error,
-            } => state.insert(failed(id, FlowKind::ConnectFailed, &target, error), client),
+                elapsed,
+            } => {
+                let flow = failed(id, FlowKind::ConnectFailed, &target, error, elapsed);
+                state.insert(flow, client);
+            }
             Event::TlsFailed {
                 id,
                 client,
                 target,
                 side,
                 error,
+                elapsed,
             } => {
                 let kind = match side {
                     TlsSide::Client => FlowKind::ClientTlsFailed,
                     TlsSide::Server => FlowKind::ServerTlsFailed,
                 };
-                state.insert(failed(id, kind, &target, error), client);
+                state.insert(failed(id, kind, &target, error, elapsed), client);
             }
             Event::TunnelOpened {
                 id,
@@ -284,7 +293,7 @@ impl Store {
                 let mut flow = Flow::new(id, FlowKind::Tunnel, "CONNECT", address(&target));
                 flow.server = server.map(|connection| ServerUse {
                     connection,
-                    reused: false,
+                    opened: Opened::Before,
                 });
                 state.insert(flow, client);
             }
@@ -295,6 +304,9 @@ impl Store {
             } => state.update(id, |flow| {
                 flow.request_body.size = to_server;
                 flow.response_body.size = to_client;
+                if to_server == 0 && to_client == 0 {
+                    flow.kind = FlowKind::Unused;
+                }
                 flow.finish();
             }),
         }
@@ -312,10 +324,10 @@ fn address(target: &Target) -> String {
     format!("{}:{}", target.host, target.port)
 }
 
-fn failed(id: FlowId, kind: FlowKind, target: &Target, error: String) -> Flow {
+fn failed(id: FlowId, kind: FlowKind, target: &Target, error: String, elapsed: Duration) -> Flow {
     let mut flow = Flow::new(id, kind, "CONNECT", address(target));
     flow.error = Some(error);
-    flow.finish();
+    flow.timing = Timing::over(elapsed);
     flow
 }
 
@@ -451,6 +463,43 @@ mod tests {
 
     fn ids(changes: &Changes) -> Vec<u64> {
         changes.flows.iter().map(|flow| flow.id).collect()
+    }
+
+    #[test]
+    fn failures_and_empty_tunnels() {
+        let store = Store::new(Limits::default());
+        let target = Target {
+            host: "example.com".into(),
+            port: 443,
+        };
+        store.record(Event::ConnectFailed {
+            id: FlowId(1),
+            client: None,
+            target: target.clone(),
+            error: "refused".into(),
+            elapsed: Duration::from_millis(250),
+        });
+        for (id, to_server) in [(2, 0), (3, 10)] {
+            store.record(Event::TunnelOpened {
+                id: FlowId(id),
+                client: None,
+                target: target.clone(),
+                reason: peekwire_engine::TunnelReason::NotHttp,
+                server: None,
+            });
+            store.record(Event::TunnelClosed {
+                id: FlowId(id),
+                to_server,
+                to_client: 0,
+            });
+        }
+        let flows = store.changes(0, 10).flows;
+        assert_eq!(flows[0].duration, Some(250.0));
+        let kinds: Vec<_> = flows.iter().map(|flow| flow.kind).collect();
+        assert_eq!(
+            kinds,
+            [FlowKind::ConnectFailed, FlowKind::Unused, FlowKind::Tunnel]
+        );
     }
 
     /// The counters must agree with what is really stored.

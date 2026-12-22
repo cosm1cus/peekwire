@@ -47,7 +47,7 @@ where
         let result = self.io.serve(bridge).await;
         let (to_server, to_client) = match &result {
             Ok(outcome) => (outcome.bytes_l_to_r(), outcome.bytes_r_to_l()),
-            Err(_) => (0, 0),
+            Err(error) => (error.bytes_l_to_r(), error.bytes_r_to_l()),
         };
         self.recorder.record(Event::TunnelClosed {
             id,

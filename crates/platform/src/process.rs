@@ -57,6 +57,7 @@ pub fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<Socket
             let name = path
                 .as_deref()
                 .and_then(app_name)
+                .or_else(|| app_name(Path::new(process.name())))
                 .unwrap_or_else(|| process.name().to_string_lossy().into_owned());
             Some((addr, Process { pid, name, path }))
         })

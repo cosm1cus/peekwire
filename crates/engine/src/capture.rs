@@ -5,18 +5,19 @@ use rama::{
     extensions::{Extension, Extensions, ExtensionsRef},
     http::{
         Body, HeaderMap, Request, Response,
-        body::{BodyCaptureEvent, CaptureOutcome},
         layer::upgrade::mitm::HttpUpgradeMitmRelayExtensions,
         ws::handshake::mitm::{
             WebSocketRelayDirection, WebSocketRelayInput, WebSocketRelayMessage,
-            WebSocketRelayOutput,
+            WebSocketRelayOutput, WebSocketRelayService,
         },
     },
+    io::{BridgeIo, Io},
 };
 
 use crate::{
     connect::{ServerSide, ServerSlot, client},
-    event::{BodyOutcome, Direction, Event, FlowId, Header, Payload, Recorder},
+    event::{Direction, Event, FlowId, Header, Opened, Payload, Recorder},
+    tap::Tap,
 };
 
 /// Ties later WebSocket messages to the request that opened the socket.
@@ -82,7 +83,7 @@ where
         tag_upgrade(req.extensions(), id);
         // Inside a tunnel the server connection is already open.
         let server = req.extensions().get_ref::<ServerSide>();
-        let mut server_use = server.map(ServerSide::start_use);
+        let mut server_use = server.map(|side| side.start_use(Opened::Before));
         let slot = ServerSlot::default();
         if server.is_none() {
             req.extensions().insert(slot.clone());
@@ -99,7 +100,7 @@ where
 
         let result = self.inner.serve(req).await;
         if server_use.is_none() {
-            server_use = slot.0.get().map(ServerSide::start_use);
+            server_use = slot.0.get().map(|side| side.start_use(Opened::During));
         }
         match result {
             Ok(res) => {
@@ -127,30 +128,7 @@ where
 
 impl<S> Capture<S> {
     fn tap(&self, body: Body, id: FlowId, direction: Direction) -> Body {
-        let recorder = self.recorder.clone();
-        body.capture(move |event| {
-            match event {
-                BodyCaptureEvent::Frame(frame) => {
-                    if let Ok(data) = frame.into_data() {
-                        recorder.record(Event::BodyChunk {
-                            id,
-                            direction,
-                            data,
-                        });
-                    }
-                }
-                BodyCaptureEvent::End(outcome) => recorder.record(Event::BodyEnd {
-                    id,
-                    direction,
-                    outcome: match outcome {
-                        CaptureOutcome::Complete => BodyOutcome::Complete,
-                        CaptureOutcome::Error => BodyOutcome::Error,
-                        CaptureOutcome::Aborted => BodyOutcome::Aborted,
-                    },
-                }),
-            }
-            std::future::ready(())
-        })
+        Body::new(Tap::new(body, self.recorder.clone(), id, direction))
     }
 }
 
@@ -164,11 +142,45 @@ fn headers(map: &HeaderMap) -> Vec<Header> {
         .collect()
 }
 
+/// Relays a WebSocket and records its messages and when it was closed.
+#[derive(Clone)]
+pub(crate) struct RelayWebSocket {
+    recorder: Arc<dyn Recorder>,
+    relay: WebSocketRelayService<CaptureMessages>,
+}
+
+impl RelayWebSocket {
+    pub(crate) fn new(recorder: Arc<dyn Recorder>) -> Self {
+        Self {
+            relay: WebSocketRelayService::new(CaptureMessages(recorder.clone())),
+            recorder,
+        }
+    }
+}
+
+impl<I, E> Service<BridgeIo<I, E>> for RelayWebSocket
+where
+    I: Io + Unpin + ExtensionsRef,
+    E: Io + Unpin + ExtensionsRef,
+{
+    type Output = ();
+    type Error = Infallible;
+
+    async fn serve(&self, bridge: BridgeIo<I, E>) -> Result<(), Infallible> {
+        let tag = bridge.ingress.extensions().get_ref::<FlowTag>().copied();
+        self.relay.serve(bridge).await?;
+        if let Some(FlowTag(id)) = tag {
+            self.recorder.record(Event::WebSocketClosed { id });
+        }
+        Ok(())
+    }
+}
+
 /// Records WebSocket messages and passes them on unchanged.
 #[derive(Clone)]
-pub(crate) struct CaptureWebSocket(pub(crate) Arc<dyn Recorder>);
+struct CaptureMessages(Arc<dyn Recorder>);
 
-impl Service<WebSocketRelayInput> for CaptureWebSocket {
+impl Service<WebSocketRelayInput> for CaptureMessages {
     type Output = WebSocketRelayOutput;
     type Error = Infallible;
 

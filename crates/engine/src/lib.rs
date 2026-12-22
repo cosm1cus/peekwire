@@ -11,13 +11,14 @@ mod connect;
 mod event;
 mod local;
 mod proxy;
+mod tap;
 mod tls;
 mod tunnel;
 
 pub use bypass::BypassList;
 pub use ca::{CaError, CertAuthority};
 pub use event::{
-    BodyOutcome, ClientId, Direction, Event, FlowId, Header, Payload, Recorder, ServerConnection,
-    ServerUse, Target, TlsSession, TlsSide, TunnelReason,
+    BodyOutcome, ClientId, Direction, Event, FlowId, Header, Opened, Payload, Recorder,
+    ServerConnection, ServerUse, Target, TlsSession, TlsSide, TunnelReason,
 };
 pub use proxy::{ProxyConfig, ProxyHandle, StartError, start};

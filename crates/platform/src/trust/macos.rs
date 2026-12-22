@@ -54,18 +54,20 @@ fn keychain() -> String {
     format!("{home}/Library/Keychains/login.keychain-db")
 }
 
-/// The tool only reads certificates from files.
-struct CertFile(tempfile::NamedTempFile, String);
+/// The tool only reads certificates from files. This one is removed on drop.
+struct CertFile {
+    file: tempfile::NamedTempFile,
+}
 
 impl CertFile {
     fn path(&self) -> &str {
-        &self.1
+        // Temporary folders of macOS have plain ASCII names.
+        self.file.path().to_str().unwrap_or_default()
     }
 }
 
 fn file(pem: &str) -> Result<CertFile, PlatformError> {
     let mut file = tempfile::Builder::new().suffix(".pem").tempfile()?;
     file.write_all(pem.as_bytes())?;
-    let path = file.path().to_string_lossy().into_owned();
-    Ok(CertFile(file, path))
+    Ok(CertFile { file })
 }

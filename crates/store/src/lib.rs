@@ -8,5 +8,5 @@ mod flow;
 mod store;
 
 pub use body::{Body, BodyState, DecodeError, Decoded, decode};
-pub use flow::{Flow, FlowKind, Message, Summary, Timing};
+pub use flow::{Flow, FlowKind, Message, Phases, Summary, Timing};
 pub use store::{Changes, ClientInfo, Limits, Store};

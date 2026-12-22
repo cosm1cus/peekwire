@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use peekwire_engine::{ClientId, Direction, FlowId, Header, Payload, ServerUse};
+use peekwire_engine::{ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse};
 use serde::Serialize;
 
 use crate::{
@@ -19,6 +19,9 @@ pub enum FlowKind {
     WebSocket,
     /// Passed on without a look inside.
     Tunnel,
+    /// Opened and closed again without any content. Applications that do not
+    /// accept the certificate do this, and browsers with spare connections.
+    Unused,
     /// The server could not be reached.
     ConnectFailed,
     /// The TLS handshake with the application failed.
@@ -38,6 +41,16 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// Of something that failed after `elapsed`.
+    pub(crate) fn over(elapsed: Duration) -> Self {
+        let now = SystemTime::now();
+        Self {
+            started: now.checked_sub(elapsed).unwrap_or(now),
+            finished: Some(elapsed),
+            ..Self::start()
+        }
+    }
+
     pub(crate) fn start() -> Self {
         Self {
             started: SystemTime::now(),
@@ -54,6 +67,19 @@ impl Timing {
             .unwrap_or_default()
             .as_millis() as u64
     }
+}
+
+/// Where the time of an exchange went. A phase is `None` if it did not happen
+/// or has not ended yet.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Phases {
+    pub dns: Option<Duration>,
+    pub connect: Option<Duration>,
+    pub tls: Option<Duration>,
+    pub send: Option<Duration>,
+    /// For the first byte of the response.
+    pub wait: Option<Duration>,
+    pub receive: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +170,32 @@ impl Flow {
         }
     }
 
+    pub fn phases(&self) -> Phases {
+        let mut phases = Phases::default();
+        let mut opening = Duration::ZERO;
+        if let Some(server) = &self.server
+            && server.opened != Opened::Earlier
+        {
+            let connection = &server.connection;
+            phases.dns = connection.dns;
+            phases.connect = Some(connection.connect);
+            phases.tls = connection.tls.as_ref().map(|tls| tls.handshake);
+            if server.opened == Opened::During {
+                opening = connection.dns.unwrap_or_default() + connection.connect;
+            }
+        }
+        let timing = &self.timing;
+        phases.send = timing.request_sent;
+        if let Some(response) = timing.response_started {
+            // A server may answer before it has read everything.
+            let sent = timing.request_sent.unwrap_or_default().min(response);
+            // Without a body, the request counts as sent before connecting.
+            phases.wait = Some(response.saturating_sub(sent.max(opening)));
+            phases.receive = timing.finished.map(|end| end.saturating_sub(response));
+        }
+        phases
+    }
+
     /// The media type of the response, without parameters.
     fn mime(&self) -> Option<String> {
         let value = header(&self.response_headers, "content-type")?;
@@ -197,7 +249,10 @@ impl Flow {
                 complete || self.request_body.size == 0
             }
             Direction::ToClient => {
-                self.finish();
+                // A WebSocket goes on after its empty response.
+                if self.kind != FlowKind::WebSocket {
+                    self.finish();
+                }
                 complete || self.body_is_whole()
             }
         };
@@ -256,7 +311,36 @@ pub struct Summary {
 
 #[cfg(test)]
 mod tests {
+    use peekwire_engine::ServerConnection;
+
     use super::*;
+
+    #[test]
+    fn opening_counts_as_waiting_only_if_it_was_waited_for() {
+        let ms = Duration::from_millis;
+        let mut flow = Flow::new(FlowId(1), FlowKind::Http, "GET", "http://a/".into());
+        flow.timing.request_sent = Some(ms(1));
+        flow.timing.response_started = Some(ms(100));
+        flow.timing.finished = Some(ms(130));
+        for (opened, connect, wait) in [
+            (Opened::Before, Some(ms(20)), ms(99)),
+            (Opened::During, Some(ms(20)), ms(70)),
+            (Opened::Earlier, None, ms(99)),
+        ] {
+            flow.server = Some(ServerUse {
+                connection: Arc::new(ServerConnection {
+                    address: None,
+                    dns: Some(ms(10)),
+                    connect: ms(20),
+                    tls: None,
+                }),
+                opened,
+            });
+            let phases = flow.phases();
+            assert_eq!((phases.connect, phases.wait), (connect, Some(wait)));
+            assert_eq!(phases.receive, Some(ms(30)));
+        }
+    }
 
     #[test]
     fn hosts() {

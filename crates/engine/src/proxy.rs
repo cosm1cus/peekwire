@@ -20,9 +20,7 @@ use rama::{
         matcher::MethodMatcher,
         proxy::mitm::{DefaultErrorResponse, HttpMitmRelay},
         server::HttpServer,
-        ws::handshake::{
-            matcher::HttpWebSocketRelayServiceRequestMatcher, mitm::WebSocketRelayService,
-        },
+        ws::handshake::matcher::HttpWebSocketRelayServiceRequestMatcher,
     },
     io::{BridgeIo, Io},
     layer::{ArcLayer, ConsumeErrLayer},
@@ -36,7 +34,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use crate::{
     bypass::BypassList,
     ca::CertAuthority,
-    capture::{CaptureLayer, CaptureWebSocket},
+    capture::{CaptureLayer, RelayWebSocket},
     connect::{Client, Connector},
     event::{ClientId, Event, Recorder, TunnelReason},
     local::LocalPageLayer,
@@ -224,9 +222,7 @@ where
 {
     let web_socket = HttpUpgradeMitmRelayLayer::new(
         scope.clone(),
-        HttpWebSocketRelayServiceRequestMatcher::new(WebSocketRelayService::new(CaptureWebSocket(
-            recorder.clone(),
-        ))),
+        HttpWebSocketRelayServiceRequestMatcher::new(RelayWebSocket::new(recorder.clone())),
     );
     let relay = HttpMitmRelay::new(scope.clone()).with_http_middleware((
         ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),

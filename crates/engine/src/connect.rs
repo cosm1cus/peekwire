@@ -25,7 +25,9 @@ use rama::{
 };
 use tokio::time::timeout;
 
-use crate::event::{ClientId, Event, FlowId, Recorder, ServerConnection, ServerUse, Target};
+use crate::event::{
+    ClientId, Event, FlowId, Opened, Recorder, ServerConnection, ServerUse, Target,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -65,10 +67,15 @@ impl ServerSide {
         }
     }
 
-    pub(crate) fn start_use(&self) -> ServerUse {
+    /// `first` tells how it was opened if no exchange used it yet.
+    pub(crate) fn start_use(&self, first: Opened) -> ServerUse {
         ServerUse {
             connection: self.connection.clone(),
-            reused: self.used.swap(true, Ordering::Relaxed),
+            opened: if self.used.swap(true, Ordering::Relaxed) {
+                Opened::Earlier
+            } else {
+                first
+            },
         }
     }
 }
@@ -130,18 +137,25 @@ where
                 client,
                 target,
                 error: describe(&error),
+                elapsed: started.elapsed(),
             });
         }
         Err(error)
     }
 }
 
-/// The error with its causes, outermost first.
+/// The error with its causes, outermost first. rama appends notes for its
+/// developers, as in `timed out | "tcp connector: ..."`. Those are left out.
 pub(crate) fn describe(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut text = error.to_string();
+    let clean = |error: &dyn std::error::Error| {
+        let text = error.to_string();
+        let end = text.find(" | \"").unwrap_or(text.len());
+        text[..end].trim().to_owned()
+    };
+    let mut text = clean(error);
     let mut source = error.source();
     while let Some(cause) = source {
-        let cause_text = cause.to_string();
+        let cause_text = clean(cause);
         if !text.contains(&cause_text) {
             text.push_str(": ");
             text.push_str(&cause_text);

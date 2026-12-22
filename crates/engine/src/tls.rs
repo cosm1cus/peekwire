@@ -161,6 +161,7 @@ where
     async fn serve(&self, Bridge { ingress, egress }: Bridge<I, E>) -> Result<(), S::Error> {
         let client = client(ingress.extensions());
         let target = target(ingress.extensions().get_ref());
+        let started = Instant::now();
         let result = timeout(HANDSHAKE_TIMEOUT, self.handshake(ingress, egress))
             .await
             .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
@@ -176,6 +177,7 @@ where
                     },
                     side,
                     error,
+                    elapsed: started.elapsed(),
                 });
                 Ok(())
             }

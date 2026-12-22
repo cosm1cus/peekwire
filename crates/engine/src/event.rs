@@ -93,12 +93,22 @@ pub struct ServerConnection {
     pub tls: Option<TlsSession>,
 }
 
+/// When a server connection was opened, seen from an exchange on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    /// For this exchange, but before its request arrived: in a tunnel.
+    Before,
+    /// While the request was waiting.
+    During,
+    /// For an earlier exchange.
+    Earlier,
+}
+
 /// The server connection an exchange ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerUse {
     pub connection: Arc<ServerConnection>,
-    /// An earlier exchange already used it, so this one did not wait for it to open.
-    pub reused: bool,
+    pub opened: Opened,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +123,10 @@ pub enum TunnelReason {
 pub enum Event {
     /// An application connected to the proxy. Its process can be found by `addr`
     /// as long as the connection is open.
-    ClientConnected { client: ClientId, addr: SocketAddr },
+    ClientConnected {
+        client: ClientId,
+        addr: SocketAddr,
+    },
     Request {
         id: FlowId,
         client: Option<ClientId>,
@@ -152,12 +165,17 @@ pub enum Event {
         direction: Direction,
         payload: Payload,
     },
+    WebSocketClosed {
+        id: FlowId,
+    },
     /// A tunnel could not be opened, so no request was ever seen.
     ConnectFailed {
         id: FlowId,
         client: Option<ClientId>,
         target: Target,
         error: String,
+        /// How long it was tried.
+        elapsed: Duration,
     },
     TlsFailed {
         id: FlowId,
@@ -165,6 +183,8 @@ pub enum Event {
         target: Target,
         side: TlsSide,
         error: String,
+        /// How long both handshakes took together.
+        elapsed: Duration,
     },
     /// A tunnel whose content is passed on without being recorded.
     TunnelOpened {

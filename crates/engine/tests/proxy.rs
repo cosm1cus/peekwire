@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::{Request, Response, body::Frame, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use peekwire_engine::{
-    BodyOutcome, Direction, Event, Header, Payload, ServerUse, TlsSide, TunnelReason,
+    BodyOutcome, Direction, Event, Header, Opened, Payload, ServerUse, TlsSide, TunnelReason,
 };
 use rustls::RootCertStore;
 use support::{HOST, TestProxy, read_head, tls_origin};
@@ -49,6 +49,24 @@ fn recorded_request(event: &Event) -> Option<(String, String, Vec<Header>)> {
     }
 }
 
+/// Waits until both bodies of the first exchange ended: request, response.
+async fn body_ends(proxy: &TestProxy) -> (BodyOutcome, BodyOutcome) {
+    let end = |wanted| {
+        proxy.wait_for(move |event| match event {
+            Event::BodyEnd {
+                direction, outcome, ..
+            } if *direction == wanted => Some(*outcome),
+            _ => None,
+        })
+    };
+    (
+        end(Direction::ToServer).await,
+        end(Direction::ToClient).await,
+    )
+}
+
+const COMPLETE: (BodyOutcome, BodyOutcome) = (BodyOutcome::Complete, BodyOutcome::Complete);
+
 #[tokio::test]
 async fn https_http1_headers_keep_their_order_and_case() {
     let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
@@ -84,6 +102,8 @@ async fn https_http1_headers_keep_their_order_and_case() {
         lines(&headers),
         format!("Host: {HOST}:{port}\r\n{REQUEST_HEADERS}")
     );
+    // The connection stays open, so only the content length tells the end.
+    assert_eq!(body_ends(&proxy).await, COMPLETE);
 }
 
 #[tokio::test]
@@ -112,6 +132,7 @@ async fn plain_http_headers_keep_their_order_and_case() {
     );
     let (uri, ..) = proxy.wait_for(recorded_request).await;
     assert_eq!(uri, format!("http://127.0.0.1:{port}/a?b=C"));
+    assert_eq!(body_ends(&proxy).await, COMPLETE);
 }
 
 #[tokio::test]
@@ -232,6 +253,48 @@ async fn secure_websocket_messages_pass_and_are_recorded() {
             (Some(id), Direction::ToClient, binary),
         ]
     );
+
+    let is_closed = |event: &Event| matches!(event, Event::WebSocketClosed { .. });
+    assert!(!proxy.events().iter().any(is_closed));
+    socket.close(None).await.unwrap();
+    drop(socket);
+    let closed = proxy
+        .wait_for(|event| match event {
+            Event::WebSocketClosed { id } => Some(*id),
+            _ => None,
+        })
+        .await;
+    assert_eq!(closed, id);
+}
+
+/// Browsers open a tunnel for `ws://` as well.
+#[tokio::test]
+async fn plain_websocket_messages_are_recorded() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (io, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(io).await.unwrap();
+        while socket.next().await.is_some() {}
+    });
+    let proxy = TestProxy::start(vec![]).await;
+    let mut io = TcpStream::connect(proxy.handle.addr()).await.unwrap();
+    let request = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let url = format!("ws://127.0.0.1:{port}/chat");
+    let (mut socket, _) = tokio_tungstenite::client_async(&url, io).await.unwrap();
+    socket.send(Message::text("hello")).await.unwrap();
+    let payload = proxy
+        .wait_for(|event| match event {
+            Event::WebSocketMessage { payload, .. } => Some(payload.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(payload, Payload::Text("hello".into()));
+    let (uri, ..) = proxy.wait_for(recorded_request).await;
+    assert_eq!(uri, format!("http://127.0.0.1:{port}/chat"));
 }
 
 /// The origin sends the second half only after the client confirms the first,
@@ -452,7 +515,10 @@ async fn exchanges_carry_their_client_and_server_connection() {
     let [first, second] = uses.as_slice() else {
         panic!("{uses:?}");
     };
-    assert!(!first.reused && second.reused);
+    assert_eq!(
+        (first.opened, second.opened),
+        (Opened::Before, Opened::Earlier)
+    );
     assert_eq!(first.connection, second.connection);
     assert_eq!(first.connection.address.unwrap().port(), origin.port());
     let tls = first.connection.tls.as_ref().unwrap();
@@ -478,7 +544,7 @@ async fn plain_requests_carry_their_server_connection() {
     timeout(LIMIT, read_head(&mut io)).await.unwrap();
 
     let used = proxy.wait_for(server_use).await;
-    assert!(!used.reused);
+    assert_eq!(used.opened, Opened::During);
     assert_eq!(used.connection.address, Some(origin));
     assert_eq!(used.connection.dns, None);
     assert_eq!(used.connection.tls, None);
@@ -528,6 +594,47 @@ async fn bypassed_hosts_keep_their_own_certificate() {
         })
         .await;
     assert!(received > 6);
+}
+
+#[tokio::test]
+async fn a_response_that_breaks_off_is_not_complete() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        read_head(&mut io).await;
+        io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+            .await
+            .unwrap();
+        io.shutdown().await.unwrap();
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let (request, response) = body_ends(&proxy).await;
+    assert_eq!(request, BodyOutcome::Complete);
+    assert_ne!(response, BodyOutcome::Complete);
+}
+
+/// Some applications check the certificate only after the handshake and leave
+/// without a word. That must be tellable from a tunnel with content.
+#[tokio::test]
+async fn connections_closed_without_a_request_are_reported_as_empty() {
+    let (origin, root) = tls_origin(&["http/1.1"], |_| async {}).await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    io.shutdown().await.unwrap();
+    drop(io);
+    let bytes = proxy
+        .wait_for(|event| match event {
+            Event::TunnelClosed {
+                to_server,
+                to_client,
+                ..
+            } => Some((*to_server, *to_client)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(bytes, (0, 0));
 }
 
 #[tokio::test]
