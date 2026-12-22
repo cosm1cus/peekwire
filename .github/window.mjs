@@ -112,11 +112,27 @@ const answerDialog = (path) =>
     }
     Add-Type -Namespace Win -Name Api -MemberDefinition @'
       [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, string text);
+      [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, System.Text.StringBuilder text);
       [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+      [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 '@
-    # WM_SETTEXT, then WM_COMMAND with IDOK.
-    [void][Win.Api]::SendMessage([IntPtr]$edit.Current.NativeWindowHandle, 0x0C, [IntPtr]::Zero, '${path}')
-    [void][Win.Api]::PostMessage([IntPtr]$dialog.Current.NativeWindowHandle, 0x111, [IntPtr]1, [IntPtr]::Zero)
+    $field = [IntPtr]$edit.Current.NativeWindowHandle
+    $window = [IntPtr]$dialog.Current.NativeWindowHandle
+    # The dialog fills in its own name while it opens, so make sure that this one stays.
+    foreach ($i in 1..15) {
+      # WM_SETTEXT and WM_GETTEXT, then WM_COMMAND with IDOK.
+      [void][Win.Api]::SendMessage($field, 0x0C, [IntPtr]::Zero, '${path}')
+      Start-Sleep -Milliseconds 400
+      $now = New-Object System.Text.StringBuilder 1024
+      [void][Win.Api]::SendMessage($field, 0x0D, [IntPtr]1024, $now)
+      if ($now.ToString() -ne '${path}') { continue }
+      [void][Win.Api]::PostMessage($window, 0x111, [IntPtr]1, [IntPtr]::Zero)
+      foreach ($j in 1..12) {
+        Start-Sleep -Milliseconds 250
+        if (-not [Win.Api]::IsWindowVisible($window)) { exit 0 }
+      }
+    }
+    throw "the dialog stayed open with '$now'"
   `]);
 
 try {
@@ -298,6 +314,15 @@ try {
   socket.close();
 } catch (error) {
   check("the scenario", false, error);
+  // Shows system dialogs, too.
+  if (flags.includes("--ci")) {
+    execFileSync("powershell", ["-NoProfile", "-Command", `
+      Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+      $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+      [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $area.Size)
+      $image.Save('${join(data, "failed.png")}')`]);
+  }
 } finally {
   child.kill();
   origin.close();
