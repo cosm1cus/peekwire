@@ -2,6 +2,9 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    thread,
+    time::Instant,
 };
 
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, iterate_sockets_info};
@@ -15,9 +18,34 @@ pub struct Process {
     pub path: Option<PathBuf>,
 }
 
+/// Name the applications behind new connections until their sender is gone.
+///
+/// The owner can only be found while the connection is open, so there is no
+/// queue: whatever arrived during one look is part of the next. Browsers open
+/// connections in bursts, and each look lists every connection of the computer.
+pub fn name_clients<T>(
+    new_clients: &Receiver<(T, SocketAddr)>,
+    proxy: SocketAddr,
+    mut found: impl FnMut(T, Process),
+) {
+    while let Ok(first) = new_clients.recv() {
+        let start = Instant::now();
+        let batch: Vec<_> = [first].into_iter().chain(new_clients.try_iter()).collect();
+        let addrs: Vec<_> = batch.iter().map(|(_, addr)| *addr).collect();
+        let mut processes = find_clients(&addrs, proxy);
+        for (client, addr) in batch {
+            if let Some(process) = processes.remove(&addr) {
+                found(client, process);
+            }
+        }
+        // Never more than half the time of one processor.
+        thread::sleep(start.elapsed());
+    }
+}
+
 /// Find the local processes that own the client ends of these connections to
 /// `proxy`. Connections from other devices, or already closed, are left out.
-pub fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr, Process> {
+fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr, Process> {
     let families = if proxy.is_ipv4() {
         AddressFamilyFlags::IPV4
     } else {
@@ -82,7 +110,10 @@ fn app_name(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{TcpListener, TcpStream};
+    use std::{
+        net::{TcpListener, TcpStream},
+        sync::mpsc,
+    };
 
     use super::*;
 
@@ -111,5 +142,14 @@ mod tests {
         let process = &found[&addr];
         assert_eq!(process.pid, std::process::id());
         assert_eq!(process.path, std::env::current_exe().ok());
+
+        let (sender, new_clients) = mpsc::channel();
+        sender.send((7, addr)).unwrap();
+        drop(sender);
+        let mut named = vec![];
+        name_clients(&new_clients, proxy, |id, process| {
+            named.push((id, process));
+        });
+        assert_eq!(named, [(7, process.clone())]);
     }
 }

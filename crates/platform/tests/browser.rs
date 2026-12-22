@@ -4,7 +4,7 @@
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 
 use peekwire_engine::{Event, ProxyConfig, Recorder, start};
-use peekwire_platform::{SystemProxy, find_clients, load_or_create_ca};
+use peekwire_platform::{SystemProxy, load_or_create_ca, name_clients};
 use peekwire_store::{ClientInfo, Store};
 
 /// Needs a trusted root in `PEEKWIRE_TRUSTED_CA` and a browser in `PEEKWIRE_BROWSER`.
@@ -29,16 +29,14 @@ async fn browser_traffic_is_recorded() {
     let addr = proxy.addr();
     let named = store.clone();
     std::thread::spawn(move || {
-        for (client, from) in new_clients {
-            if let Some(process) = find_clients(&[from], addr).remove(&from) {
-                let info = ClientInfo {
-                    name: process.name,
-                    pid: process.pid,
-                    path: process.path,
-                };
-                named.set_client(client, info);
-            }
-        }
+        name_clients(&new_clients, addr, |client, process| {
+            let info = ClientInfo {
+                name: process.name,
+                pid: process.pid,
+                path: process.path,
+            };
+            named.set_client(client, info);
+        });
     });
 
     let data = tempfile::tempdir().unwrap();

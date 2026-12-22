@@ -6,13 +6,12 @@ use std::{
     process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
-    time::Duration,
 };
 
 use peekwire_engine::{
-    BypassList, CertAuthority, ClientId, Event, ProxyConfig, ProxyHandle, Recorder, start,
+    BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, Recorder, start,
 };
-use peekwire_platform::{Guard, SystemProxy, find_clients, load_or_create_ca};
+use peekwire_platform::{Guard, SystemProxy, load_or_create_ca, name_clients};
 use peekwire_store::{ClientInfo, Store};
 
 use crate::{GUARD_ARG, settings::Settings};
@@ -97,7 +96,16 @@ impl Session {
         if let Ok(proxy) = &proxy {
             let (addr, store) = (proxy.addr(), self.store.clone());
             // Ends when the proxy, and with it the sender, is gone.
-            thread::spawn(move || name_clients(&new_clients, addr, &store));
+            thread::spawn(move || {
+                name_clients(&new_clients, addr, |client, process| {
+                    let info = ClientInfo {
+                        name: process.name,
+                        pid: process.pid,
+                        path: process.path,
+                    };
+                    store.set_client(client, info);
+                });
+            });
         }
         self.lock().proxy = proxy;
     }
@@ -156,30 +164,5 @@ impl Session {
         }
         drop(inner);
         self.system_proxy.enable(addr).map_err(|e| e.to_string())
-    }
-}
-
-/// Looks up many connections at once, because browsers open them in bursts and
-/// each look lists every connection of the computer.
-fn name_clients(
-    new_clients: &mpsc::Receiver<(ClientId, SocketAddr)>,
-    proxy: SocketAddr,
-    store: &Store,
-) {
-    while let Ok(first) = new_clients.recv() {
-        let batch: Vec<_> = [first].into_iter().chain(new_clients.try_iter()).collect();
-        let addrs: Vec<_> = batch.iter().map(|(_, addr)| *addr).collect();
-        let found = find_clients(&addrs, proxy);
-        for (client, addr) in batch {
-            if let Some(process) = found.get(&addr) {
-                let info = ClientInfo {
-                    name: process.name.clone(),
-                    pid: process.pid,
-                    path: process.path.clone(),
-                };
-                store.set_client(client, info);
-            }
-        }
-        thread::sleep(Duration::from_millis(20));
     }
 }

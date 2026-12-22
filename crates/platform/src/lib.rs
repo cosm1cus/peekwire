@@ -8,7 +8,7 @@ mod proxy;
 mod trust;
 
 pub use ca_files::{CaFileError, load_or_create_ca};
-pub use process::{Process, find_clients};
+pub use process::{Process, name_clients};
 pub use proxy::{Guard, SystemProxy, run_guard};
 pub use trust::{Trust, install_trust, remove_trust, trust};
 
