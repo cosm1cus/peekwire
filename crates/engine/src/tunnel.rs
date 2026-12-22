@@ -21,6 +21,7 @@ use tokio::time::timeout;
 
 use crate::{
     connect::{Connector, Quiet, ServerSide, client, target},
+    devices::{Devices, Peer},
     event::{Event, FlowId, Recorder, TunnelReason},
     hosts::HostList,
     local::OUR_HOST,
@@ -92,6 +93,7 @@ pub(crate) struct OpenTunnel<S, O> {
     pub(crate) connector: Connector,
     pub(crate) bypass: Arc<HostList>,
     pub(crate) rejections: Arc<Rejections>,
+    pub(crate) devices: Arc<Devices>,
     pub(crate) tunnel: S,
     /// Serves an application without a connection to its server.
     pub(crate) alone: O,
@@ -147,12 +149,16 @@ impl<S, O> OpenTunnel<S, O> {
     }
 
     async fn pass_on(&self, extensions: &Extensions, host: &str) -> Option<TunnelReason> {
+        let trusts = self.devices.trusts(Peer::from(extensions));
         // Our own requests accept our certificate everywhere.
         if extensions.get_ref::<Own>().is_some() {
             None
         } else if self.bypass.contains(host) {
             Some(TunnelReason::Bypassed)
-        } else if self.rejections.contains(client(extensions), host).await {
+        } else if (self.rejections)
+            .contains(client(extensions), trusts, host)
+            .await
+        {
             Some(TunnelReason::Rejected)
         } else {
             None

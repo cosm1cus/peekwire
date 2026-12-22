@@ -109,6 +109,7 @@ pub struct ProxyHandle {
 }
 
 impl ProxyHandle {
+    /// Where programs on this computer reach the proxy.
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -157,7 +158,10 @@ pub async fn start(
             addr: config.listen,
             source,
         })?;
-    let addr = listener.local_addr()?;
+    let mut addr = listener.local_addr()?;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(Ipv4Addr::LOCALHOST.into());
+    }
 
     let connector = Connector {
         recorder: recorder.clone(),
@@ -227,6 +231,7 @@ pub async fn start(
         },
         server_tls,
         rejections: config.rejections.clone(),
+        devices: config.devices.clone(),
         rules: config.rules,
         recorder: recorder.clone(),
         inner: tunnelled.clone(),
@@ -236,6 +241,7 @@ pub async fn start(
         connector,
         bypass: config.bypass,
         rejections: config.rejections,
+        devices: config.devices.clone(),
         alone: Arc::new(
             ConsumeErrLayer::trace_as_debug()
                 .into_layer(TlsPeekRouter::new(TlsAlone(tls.clone())).with_fallback(alone.clone())),
@@ -293,6 +299,7 @@ pub async fn start(
             terminate: tls.terminate.clone(),
             server_tls: tls.server_tls.clone(),
             rejections: tls.rejections.clone(),
+            devices: tls.devices.clone(),
             rules: tls.rules.clone(),
             recorder: tls.recorder.clone(),
             inner: (),

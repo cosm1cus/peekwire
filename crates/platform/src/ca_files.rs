@@ -1,10 +1,8 @@
-use std::{
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    path::Path,
-};
+use std::{fs, io, path::Path};
 
 use peekwire_engine::{CaError, CertAuthority};
+
+use crate::private::{read, write_new};
 
 const CERT_FILE: &str = "ca.pem";
 const KEY_FILE: &str = "ca-key.pem";
@@ -30,7 +28,7 @@ pub fn load_or_create_ca(dir: &Path) -> Result<CertAuthority, CaFileError> {
         (None, None) => {
             let ca = CertAuthority::generate()?;
             fs::create_dir_all(dir)?;
-            write_private(&key, &ca.key_pem())?;
+            write_new(&key, &ca.key_pem())?;
             if let Err(error) = fs::write(&cert, ca.cert_pem()) {
                 let _ = fs::remove_file(&key);
                 return Err(error.into());
@@ -38,14 +36,6 @@ pub fn load_or_create_ca(dir: &Path) -> Result<CertAuthority, CaFileError> {
             Ok(ca)
         }
         _ => Err(CaFileError::Incomplete),
-    }
-}
-
-fn read(path: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
     }
 }
 
@@ -66,18 +56,9 @@ pub fn replace_token(dir: &Path) -> io::Result<String> {
     let path = dir.join(TOKEN_FILE);
     match fs::remove_file(&path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => write_private(&path, &token)?,
+        _ => write_new(&path, &token)?,
     }
     Ok(token)
-}
-
-/// Only the user may read the key. On Windows the user's data folder ensures that.
-fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())
 }
 
 #[cfg(test)]

@@ -117,6 +117,22 @@ impl Devices {
         allowed
     }
 
+    /// Whether a device has the certificate. `None` for this computer.
+    pub(crate) fn trusts(&self, peer: Peer) -> Option<bool> {
+        let known = self.lock();
+        let device = known.iter().find(|device| device.address == peer.address);
+        (!peer.local).then(|| device.is_some_and(|device| device.trusts))
+    }
+
+    /// A device accepted our certificate.
+    pub(crate) fn accepted(&self, peer: Peer) {
+        let mut known = self.lock();
+        let device = known.iter_mut().find(|d| d.address == peer.address);
+        if let Some(device) = device.filter(|_| !peer.local) {
+            device.trusts = true;
+        }
+    }
+
     /// Whether this device may use the proxy, without leaving a trace.
     pub(crate) fn is_allowed(&self, peer: Peer) -> bool {
         let known = self.lock();
@@ -243,6 +259,10 @@ mod tests {
         let device = &devices.list()[0];
         assert_eq!(device.name.as_deref(), Some("iPhone"));
         assert!(device.connected && !device.trusts);
+        assert_eq!(devices.trusts(peer(2)), Some(false));
+        devices.accepted(peer(2));
+        assert_eq!(devices.trusts(peer(2)), Some(true));
+        assert_eq!(devices.trusts(here), None);
 
         assert!(!devices.admits(peer(3)));
         devices.allow(peer(3).address);

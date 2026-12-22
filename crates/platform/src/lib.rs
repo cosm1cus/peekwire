@@ -5,6 +5,8 @@
 mod ca_files;
 #[cfg(windows)]
 mod copies;
+mod lan;
+mod private;
 mod process;
 mod proxy;
 mod trust;
@@ -12,6 +14,8 @@ mod trust;
 pub use ca_files::{CaFileError, load_or_create_ca, load_or_create_token, replace_token};
 #[cfg(windows)]
 pub use copies::wait_for_ending_copy;
+pub use lan::{LanAddress, lan_addresses};
+pub use private::{CertificateFileError, load_secret, read_certificate, save_secret};
 pub use process::{Process, name_clients};
 pub use proxy::{Guard, SystemProxy, run_guard};
 pub use trust::{Trust, install_trust, remove_trust, trust};

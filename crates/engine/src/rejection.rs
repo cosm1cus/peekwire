@@ -115,11 +115,18 @@ impl Rejections {
         }
     }
 
-    pub(crate) async fn contains(&self, client: Option<ClientId>, host: &str) -> bool {
+    /// `trusts` tells whether another device has the certificate. For this
+    /// computer it is `None`, because [`Rejections::set_enabled`] is about that.
+    pub(crate) async fn contains(
+        &self,
+        client: Option<ClientId>,
+        trusts: Option<bool>,
+        host: &str,
+    ) -> bool {
         let relevant = {
             let state = self.lock();
             let same_host = |found: &Rejection| found.host.eq_ignore_ascii_case(host);
-            state.enabled && state.found.iter().any(same_host)
+            trusts.unwrap_or(state.enabled) && state.found.iter().any(same_host)
         };
         if !relevant {
             return false;
@@ -132,11 +139,12 @@ impl Rejections {
     pub(crate) async fn failed(
         &self,
         client: Option<ClientId>,
+        trusts: Option<bool>,
         host: &str,
         error: &io::Error,
     ) -> Option<Rejection> {
         let weight = weight(error)?;
-        if !self.lock().enabled {
+        if !trusts.unwrap_or(self.lock().enabled) {
             return None;
         }
         let key = self.key(client, host).await;
@@ -214,24 +222,24 @@ mod tests {
     async fn only_repeated_refusals_by_one_application_count() {
         let (bank, browser) = (Some(ClientId(1)), Some(ClientId(2)));
         let list = rejections();
-        assert_eq!(list.failed(bank, "a.com", &refusal()).await, None);
-        assert_eq!(list.failed(bank, "a.com", &refusal()).await, None);
+        assert_eq!(list.failed(bank, None, "a.com", &refusal()).await, None);
+        assert_eq!(list.failed(bank, None, "a.com", &refusal()).await, None);
         // Neither another application nor another host changes the count.
         list.succeeded(browser, "a.com").await;
-        assert_eq!(list.failed(bank, "b.com", &refusal()).await, None);
+        assert_eq!(list.failed(bank, None, "b.com", &refusal()).await, None);
         let found = Rejection {
             host: "a.com".into(),
             app: Some("bank".into()),
         };
-        let third = list.failed(bank, "A.com", &refusal()).await;
+        let third = list.failed(bank, None, "A.com", &refusal()).await;
         assert_eq!(third, Some(found.clone()));
-        assert!(list.contains(bank, "a.com").await);
-        assert!(!list.contains(browser, "a.com").await);
-        assert!(!list.contains(bank, "b.com").await);
+        assert!(list.contains(bank, None, "a.com").await);
+        assert!(!list.contains(browser, None, "a.com").await);
+        assert!(!list.contains(bank, None, "b.com").await);
 
         list.forget(&found);
-        assert!(!list.contains(bank, "a.com").await);
-        assert_eq!(list.failed(bank, "a.com", &refusal()).await, None);
+        assert!(!list.contains(bank, None, "a.com").await);
+        assert_eq!(list.failed(bank, None, "a.com", &refusal()).await, None);
     }
 
     #[tokio::test]
@@ -240,7 +248,7 @@ mod tests {
         let client = Some(ClientId(1));
         for _ in 0..3 {
             for _ in 0..2 {
-                assert_eq!(list.failed(client, "a.com", &refusal()).await, None);
+                assert_eq!(list.failed(client, None, "a.com", &refusal()).await, None);
             }
             list.succeeded(client, "a.com").await;
         }
@@ -251,10 +259,22 @@ mod tests {
         let list = rejections();
         list.set_enabled(false);
         for _ in 0..10 {
-            let found = list.failed(Some(ClientId(1)), "a.com", &refusal()).await;
+            let found = list
+                .failed(Some(ClientId(1)), None, "a.com", &refusal())
+                .await;
             assert_eq!(found, None);
         }
         assert_eq!(list.list(), []);
+
+        // A phone may have the certificate even if this computer does not.
+        let (phone, host) = (Some(ClientId(2)), "a.com");
+        for _ in 0..2 {
+            assert_eq!(list.failed(phone, Some(true), host, &refusal()).await, None);
+        }
+        let third = list.failed(phone, Some(true), host, &refusal()).await;
+        assert!(third.is_some());
+        assert!(list.contains(phone, Some(true), host).await);
+        assert!(!list.contains(phone, Some(false), host).await);
     }
 
     #[test]

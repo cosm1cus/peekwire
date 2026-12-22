@@ -21,6 +21,7 @@ use crate::{
     ca::CertAuthority,
     capture::Intercepted,
     connect::{ServerSide, client, connect_tls, http_version, target},
+    devices::{Devices, Peer},
     event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSide},
     identity::ServerTls,
     rejection::{Rejection, Rejections},
@@ -39,6 +40,7 @@ pub(crate) struct TlsIntercept<S, O> {
     pub(crate) terminate: Terminate,
     pub(crate) server_tls: ServerTls,
     pub(crate) rejections: Arc<Rejections>,
+    pub(crate) devices: Arc<Devices>,
     pub(crate) rules: Arc<Rules>,
     pub(crate) recorder: Arc<dyn Recorder>,
     pub(crate) inner: S,
@@ -206,9 +208,12 @@ impl<S, O> TlsIntercept<S, O> {
             elapsed,
         });
         let is_own = extensions.get_ref::<Own>().is_some();
+        let trusts = self.devices.trusts(Peer::from(extensions));
         if let Some(answer) = failure.answer.filter(|_| !is_own)
-            && let Some(Rejection { host, app }) =
-                self.rejections.failed(client, &target.host, &answer).await
+            && let Some(Rejection { host, app }) = self
+                .rejections
+                .failed(client, trusts, &target.host, &answer)
+                .await
         {
             self.recorder.record(Event::HostRejected { host, app });
         }
@@ -236,6 +241,7 @@ where
                 if extensions.get_ref::<Own>().is_none() {
                     let host = target(extensions.get_ref()).host;
                     self.rejections.succeeded(client(&extensions), &host).await;
+                    self.devices.accepted(Peer::from(&extensions));
                 }
                 match plaintext {
                     Plaintext::Both(bridge) => self.inner.serve(*bridge).await.map_err(Into::into),
