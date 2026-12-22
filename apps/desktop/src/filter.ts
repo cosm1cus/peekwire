@@ -25,7 +25,7 @@ export const UNKNOWN_APP = "Unknown app";
 export const appOf = (flow: Summary) => flow.app ?? UNKNOWN_APP;
 
 export const isFailed = (flow: Summary) =>
-  flow.error !== null || (flow.status !== null && flow.status >= 400);
+  flow.error !== null || flow.problem !== null || (flow.status !== null && flow.status >= 400);
 
 type Test = (flow: Summary) => boolean;
 
@@ -42,8 +42,8 @@ const CATEGORIES: Record<Category, Test> = {
 
 /**
  * Terms are separated by spaces and must all apply. `-` in front excludes.
- * `status:4xx`, `method:post`, `host:`, `path:`, `app:` and `type:` look at one
- * column, anything else at the whole row.
+ * `status:4xx`, `method:post`, `host:`, `path:`, `app:`, `type:` and `op:` (the
+ * GraphQL operation) look at one column, anything else at the whole row.
  */
 export function compile(query: Query): Test {
   const tests: Test[] = [];
@@ -61,7 +61,7 @@ export function compile(query: Query): Test {
 }
 
 function compileTerm(term: string): Test | null {
-  const [, field, value] = /^(status|method|host|path|app|type):(.*)$/.exec(term) ?? [];
+  const [, field, value] = /^(status|method|host|path|app|type|op):(.*)$/.exec(term) ?? [];
   if (field === undefined || value === undefined) {
     return term === "" ? null : (f) => rowIncludes(f, term);
   }
@@ -78,6 +78,8 @@ function compileTerm(term: string): Test | null {
       return (f) => pathOf(f).toLowerCase().includes(value);
     case "app":
       return (f) => appOf(f).toLowerCase().includes(value);
+    case "op":
+      return (f) => (f.operation ?? "").toLowerCase().includes(value);
     default:
       return (f) => (f.mime ?? "").includes(value);
   }
@@ -97,6 +99,8 @@ function rowIncludes(flow: Summary, term: string): boolean {
     has(flow.app) ||
     has(flow.mime) ||
     has(flow.error) ||
+    has(flow.operation) ||
+    has(flow.problem) ||
     (flow.status !== null && String(flow.status).includes(term))
   );
 }

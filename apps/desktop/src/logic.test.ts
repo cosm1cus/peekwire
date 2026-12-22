@@ -31,6 +31,8 @@ const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
   source: null,
   byRules: false,
   paused: false,
+  operation: null,
+  problem: null,
   ...change,
 });
 
@@ -55,6 +57,10 @@ test.each<[string, Partial<Summary>, boolean]>([
   ["-firefox", {}, true],
   ["-", {}, true],
   ["status:200", {}, true],
+  ["op:cart", { operation: "query Cart" }, true],
+  ["op:cart", {}, false],
+  ["cart", { operation: "query Cart" }, true],
+  ["not_found", { problem: "gRPC 5 NOT_FOUND" }, true],
   ["status:2xx", {}, true],
   ["status:4xx", { status: 404 }, true],
   ["status:4xx", { status: null }, false],

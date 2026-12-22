@@ -173,6 +173,8 @@ function Facts({ detail }: { detail: FlowDetail }) {
           server?.address,
           server?.tlsVersion && `${server.tlsVersion} ${server.cipher}`,
           server?.reused && "connection reused",
+          server?.proxy && `through ${server.proxy}`,
+          server?.clientCertificate && "client certificate sent",
         ]
           .filter(Boolean)
           .join("  ·  ")}
@@ -275,13 +277,25 @@ function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: Explanation
       );
       break;
     default:
-      if (detail.error === null) return null;
-      text = <p>No response arrived.</p>;
+      if (detail.server?.clientCertificate === false) {
+        text = (
+          <p>
+            {host} asked for a client certificate, and PeekWire has none for it. The one of the app
+            cannot pass through PeekWire. Add it under Settings, Connections.
+          </p>
+        );
+      } else if (detail.error !== null) {
+        text = <p>No response arrived.</p>;
+      } else if (detail.problem !== null) {
+        text = <p>The answer reports a failure.</p>;
+      } else {
+        return null;
+      }
   }
   return (
     <div className="explanation">
       {text}
-      {detail.error && <pre>{detail.error}</pre>}
+      {(detail.error ?? detail.problem) && <pre>{detail.error ?? detail.problem}</pre>}
     </div>
   );
 }
@@ -299,6 +313,7 @@ const lastTab: Record<string, string> = {};
 function Side({ title, request, backend, detail }: SideProps) {
   const headers = request ? detail.requestHeaders : detail.responseHeaders;
   const body = request ? detail.requestBody : detail.responseBody;
+  const trailers = request ? detail.requestTrailers : detail.responseTrailers;
   const version = request ? detail.requestVersion : detail.responseVersion;
   const query = request ? queryOf(detail.url) : [];
   const showMessages = !request && detail.kind === "webSocket";
@@ -308,9 +323,12 @@ function Side({ title, request, backend, detail }: SideProps) {
   if (showMessages) tabs.push(["messages", `Messages ${detail.messages}`]);
   else if (body.size > 0) tabs.push(["body", `Body ${size(body.size)}`]);
 
+  if (trailers.length > 0) tabs.push(["trailers", `Trailers ${trailers.length}`]);
+
   const preferred = showMessages ? "messages" : request ? "headers" : "body";
   const [tab, setTab] = useState(lastTab[title] ?? preferred);
-  const active = tabs.some(([key]) => key === tab) ? tab : tabs.at(-1)![0];
+  const has = (tab: string) => tabs.some(([key]) => key === tab);
+  const active = has(tab) ? tab : has("body") ? "body" : tabs.at(-1)![0];
 
   return (
     <div className="side">
@@ -334,11 +352,14 @@ function Side({ title, request, backend, detail }: SideProps) {
       </div>
       {active === "headers" && <Pairs pairs={headers} />}
       {active === "query" && <Pairs pairs={query} />}
+      {active === "trailers" && <Pairs pairs={trailers} />}
       {active === "messages" && <Messages backend={backend} detail={detail} />}
       {active === "body" && (
         <BodyView
           backend={backend}
           id={detail.id}
+          url={detail.url}
+          isGraphQl={detail.operation !== null}
           request={request}
           info={body}
           mime={contentType(headers)}

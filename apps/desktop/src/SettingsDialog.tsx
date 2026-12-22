@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Actions } from "./App";
 import type { Backend, Status, Trust } from "./api";
+import { ConnectionsSettings } from "./ConnectionsSettings";
 
 interface Props {
   backend: Backend;
@@ -10,8 +11,11 @@ interface Props {
   onClose(): void;
 }
 
+const TABS = { general: "General", connections: "Connections", protobuf: "Protobuf" } as const;
+
 export function SettingsDialog({ backend, actions, status, trust, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [tab, setTab] = useState<keyof typeof TABS>("general");
   const [port, setPort] = useState(String(status.port));
   const [bypass, setBypass] = useState(status.bypass.join("\n"));
   const trusted = trust !== null && trust !== "untrusted";
@@ -29,15 +33,32 @@ export function SettingsDialog({ backend, actions, status, trust, onClose }: Pro
     });
 
   return (
-    <dialog ref={dialog} onClose={onClose} aria-label="Settings">
+    <dialog ref={dialog} className="wide" onClose={onClose} aria-label="Settings">
+      <h1>Settings</h1>
+      <div className="modes" role="tablist" aria-label="Settings">
+        {(Object.keys(TABS) as (keyof typeof TABS)[]).map((key) => (
+          <button key={key} role="tab" aria-selected={key === tab} onClick={() => setTab(key)}>
+            {TABS[key]}
+          </button>
+        ))}
+      </div>
+      {tab !== "general" && (
+        <>
+          <ConnectionsSettings key={tab} part={tab} backend={backend} actions={actions} />
+          <footer>
+            <span className="spacer" />
+            <button onClick={onClose}>Close</button>
+          </footer>
+        </>
+      )}
       <form
+        hidden={tab !== "general"}
         method="dialog"
         onSubmit={(event) => {
           event.preventDefault();
           if (validPort) void save();
         }}
       >
-        <h1>Settings</h1>
         <label>
           Port
           <input

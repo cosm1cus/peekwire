@@ -159,7 +159,7 @@ input, textarea {
 .tabs { display: flex; align-items: center; gap: 2px; padding: 3px 12px; border-bottom: 1px solid var(--line); }
 .tabs h2 { font-size: 12px; margin-right: 10px; }
 .tabs button, .modes button { background: none; padding: 2px 8px; color: var(--muted); }
-.tabs [aria-selected="true"], .modes [aria-pressed="true"] { background: var(--chosen); color: var(--ink); }
+.tabs [aria-selected="true"], .modes :is([aria-pressed="true"], [aria-selected="true"]) { background: var(--chosen); color: var(--ink); }
 .pairs { flex: 1; overflow: auto; padding: 4px 12px; user-select: text; }
 .pairs table { border-collapse: collapse; width: 100%; font: 12px/1.5 var(--mono); }
 .pairs th { text-align: left; vertical-align: top; font-weight: 400; color: var(--code-name); padding-right: 14px; white-space: nowrap; }
@@ -252,6 +252,21 @@ dialog.composer textarea { max-height: 30vh; }
 .log b { font-weight: 500; }
 .log code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .log .refused b { color: var(--bad); }
+
+dialog > .modes { padding: 0; }
+.part { margin-top: 10px; }
+.part > button { margin-top: 8px; }
+.part + .part { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 2px; }
+.part .address { margin: 8px 0; }
+.part .address input.port { width: 76px; flex: none; }
+.part .entries { max-height: none; }
+.part .entries .block { display: block; }
+.buttons { display: flex; gap: 6px; margin: 8px 0; }
+.phone { display: grid; grid-template-columns: 210px 1fr; gap: 0 20px; align-items: center; margin-top: 12px; }
+.phone svg { width: 210px; height: 210px; border-radius: 8px; }
+.phone ol { list-style: decimal; padding-left: 18px; display: grid; gap: 8px; }
+.phone code { display: block; margin-top: 4px; user-select: text; overflow-wrap: anywhere; }
+.phone label, .phone .hint { grid-column: 1 / -1; }
 
 /* Rules */
 dialog.rules { width: min(760px, 94vw); }

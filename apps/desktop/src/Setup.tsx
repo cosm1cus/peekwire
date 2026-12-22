@@ -6,10 +6,11 @@ interface Props {
   actions: Actions;
   status: Status | null;
   trust: Trust | null;
+  onPhones(): void;
 }
 
 /** Shown while the list is empty: the steps that make traffic appear. */
-export function Setup({ backend, actions, status, trust }: Props) {
+export function Setup({ backend, actions, status, trust, onPhones }: Props) {
   if (!status) return <div className="setup" />;
   const trusted = trust !== null && trust !== "untrusted";
   const address = status.address ?? `127.0.0.1:${status.port}`;
@@ -56,6 +57,9 @@ export function Setup({ backend, actions, status, trust }: Props) {
           </button>
         </li>
       </ol>
+      <p>
+        A phone or a tablet? <button onClick={onPhones}>Connect a phone</button>
+      </p>
       <p>Only one command line tool? Start it like this instead:</p>
       <pre>{`${curl} -x http://${address} --cacert "${status.certificatePath}" https://example.com`}</pre>
     </div>

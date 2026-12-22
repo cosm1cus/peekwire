@@ -3,7 +3,7 @@
 // `?empty` starts as on the first day.
 
 import type {
-  Approval, Backend, BodyInfo, FlowDetail, Message, Paused, Rules, Status, Summary, Trust,
+  Approval, Backend, BodyInfo, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
 } from "./api";
 import { newAction, newRule } from "./rules";
 
@@ -24,6 +24,7 @@ function invent(id: number, started: number): Summary {
     id, host, app, started,
     kind: "http" as const, method: "GET", url: `https://${host}${path}`,
     status: 200, requestSize: 0, messages: 0, error: null, source: null, byRules: id % 17 === 0, paused: false,
+    operation: null, problem: null,
     responseSize: (id * 7919) % 180_000, duration: 8 + ((id * 37) % 900),
   };
   if (id % 41 === 0) {
@@ -31,6 +32,22 @@ function invent(id: number, started: number): Summary {
       ...base, kind: "clientTlsFailed", method: "CONNECT", url: `${host}:443`, status: null,
       mime: null, responseSize: 0, duration: 3, error: "received fatal alert: UnknownCA",
     };
+  }
+  if (id % 19 === 0) {
+    const failed = id % 38 === 0;
+    return {
+      ...base, method: "POST", url: "https://api.shop.example/graphql", host: "api.shop.example", mime: "application/json",
+      operation: failed ? "mutation AddToCart" : "query Cart", requestSize: 420, problem: failed ? "The item is sold out" : null,
+    };
+  }
+  if (id % 43 === 0) {
+    return {
+      ...base, method: "POST", url: "https://grpc.shop.example/shop.v1.Orders/List", host: "grpc.shop.example", mime: "application/grpc",
+      requestSize: 24, problem: id % 86 === 0 ? "gRPC 5 NOT_FOUND: no such order" : null,
+    };
+  }
+  if (id % 47 === 0) {
+    return { ...base, url: "https://api.shop.example/v2/prices", host: "api.shop.example", mime: "text/event-stream" };
   }
   if (id % 37 === 0) {
     return {
@@ -69,6 +86,43 @@ const JSON_BODY = JSON.stringify({
 const SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#0b6e4f"/><circle cx="160" cy="100" r="60" fill="#f2b33d"/></svg>';
 
+const SPECIAL: Record<Special["kind"], Special> = {
+  graphQl: {
+    kind: "graphQl",
+    operations: [{
+      kind: "query", name: "Cart", query: "query Cart($id: ID!) {\n  cart(id: $id) {\n    total\n    items { sku quantity }\n  }\n}",
+      variables: { id: "c_81723" },
+    }],
+  },
+  events: {
+    kind: "events", more: false,
+    events: Array.from({ length: 40 }, (_, i) => ({
+      event: i % 5 ? "price" : "ping", id: String(i), data: JSON.stringify({ sku: "A-1", price: 100 + i }), unfinished: false,
+    })),
+  },
+  messages: {
+    kind: "messages", trailers: [], cut: false, choose: true,
+    messages: [
+      { size: 24, typeName: null, text: '1: "ord_81723"\n2: 14990', isJson: false, note: null },
+      { size: 31, typeName: "shop.v1.Order", text: '{\n  "id": "ord_81724",\n  "total": 990\n}', isJson: true, note: null },
+    ],
+  },
+};
+
+/** Not a real code, only something that looks like one. */
+const QR = {
+  size: 29,
+  path: Array.from({ length: 29 * 29 }, (_, i) => [i % 29, Math.floor(i / 29)] as const)
+    .filter(([x, y]) => {
+      const corner = (a: number, b: number) => {
+        const d = Math.max(Math.abs(x - a), Math.abs(y - b));
+        return d > 4 ? null : d !== 2 && d !== 4;
+      };
+      return corner(3, 3) ?? corner(25, 3) ?? corner(3, 25) ?? (x * 7 + y * 13 + x * y) % 3 === 0;
+    })
+    .map(([x, y]) => `M${x} ${y}h1v1h-1z`).join(""),
+};
+
 export function demo(params: URLSearchParams): Backend {
   const empty = params.has("empty");
   const rows = empty ? 0 : Number(params.get("rows") ?? 400);
@@ -82,9 +136,20 @@ export function demo(params: URLSearchParams): Backend {
     version: "0.0.0-demo", address: "127.0.0.1:9090", error: null, port: 9090, paused: false,
     bypass: [], rejected: empty ? [] : [{ host: "claude.example", app: "Claude.exe" }],
     ai: { enabled: false, port: 9091, hosts: [], url: null, token: null, error: null },
-    systemProxy: !empty, systemProxySupported: true,
+    network: false, upstream: null, systemProxy: !empty, systemProxySupported: true,
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
   };
+  const connections: Connections = {
+    upstream: { enabled: false, kind: "http", host: "", port: 0, user: "", direct: [] }, hasPassword: false,
+    reverse: empty ? [] : [{ port: 8000, target: "https://api.shop.example", error: null }],
+    certificates: empty ? [] : [{ id: 1, name: "partner.p12", hosts: "*.partner.example", error: null }],
+    schemas: empty ? [] : [{ path: "C:\\shop\\protos", messages: 12, errors: ["old/cart.proto: import 'money.proto' not found"] }],
+  };
+  let devices: Device[] = empty ? [] : [
+    { address: "192.168.1.23", name: "iPhone", allowed: true, connected: true, trusts: true },
+    { address: "192.168.1.31", name: "Android", allowed: true, connected: true, trusts: false },
+  ];
+  if (params.has("stranger")) devices.push({ address: "192.168.1.40", name: null, allowed: false, connected: false, trusts: false });
   const rules: Rules = {
     enabled: true, wrong: [], problem: null,
     rules: empty ? [] : [
@@ -140,7 +205,7 @@ export function demo(params: URLSearchParams): Backend {
         ...flow, pid: 4242, appPath: `C:\\Program Files\\${flow.app}.exe`,
         requestVersion: "HTTP/2.0", responseVersion: flow.status ? "HTTP/2.0" : "",
         requestHeaders: [
-          ["host", flow.host], ["accept", "application/json"], ["user-agent", "Demo/1.0 (made up)"],
+          ["host", flow.host], ["accept", "application/json"], ["content-type", flow.mime === "application/grpc" ? flow.mime : "application/json"], ["user-agent", "Demo/1.0 (made up)"],
           ["cookie", `session=${"0123456789abcdef".repeat(8)}`],
         ],
         responseHeaders: flow.status
@@ -150,8 +215,10 @@ export function demo(params: URLSearchParams): Backend {
               ["set-cookie", "a=1; Path=/; HttpOnly"], ["set-cookie", "b=2; Path=/"],
             ]
           : [],
+        requestTrailers: [],
+        responseTrailers: flow.mime === "application/grpc" ? [["grpc-status", flow.problem ? "5" : "0"]] : [],
         requestBody: info(flow.requestSize), responseBody: info(flow.responseSize),
-        server: { address: "203.0.113.7:443", tlsVersion: "TLSv1.3", cipher: "TLS13_AES_256_GCM_SHA384", reused },
+        server: { address: "203.0.113.7:443", tlsVersion: "TLSv1.3", cipher: "TLS13_AES_256_GCM_SHA384", reused, proxy: null, clientCertificate: null },
         phases: {
           dns: reused ? null : 9, connect: reused ? null : 21, tls: reused ? null : 34,
           send: flow.status ? 0.3 : null, wait: flow.status ? total * 0.7 : null,
@@ -172,6 +239,13 @@ export function demo(params: URLSearchParams): Backend {
         : 'export const answer = 42;\nconsole.log("made up", answer);\n';
       return { note: "whole", data: new TextEncoder().encode(text) };
     },
+    async view(id, request) {
+      const flow = find(id);
+      if (request && flow?.operation) return SPECIAL.graphQl;
+      if (flow?.mime === "application/grpc") return SPECIAL.messages;
+      return flow?.mime === "text/event-stream" && !request ? SPECIAL.events : null;
+    },
+    messageTypes: async () => ["shop.v1.Cart", "shop.v1.Order"],
     async messages(_, skip): Promise<Message[]> {
       return Array.from({ length: Math.min(1000, 2500 - skip) }, (_, i) => {
         const n = skip + i;
@@ -199,6 +273,42 @@ export function demo(params: URLSearchParams): Backend {
     decryptAgain: ({ host, app }) => after(() => {
       status.rejected = status.rejected.filter((r) => r.host !== host || r.app !== app);
     }),
+    connections: async () => structuredClone(connections),
+    setUpstream: (upstream, password) => after(() => {
+      connections.upstream = upstream;
+      if (password !== null) connections.hasPassword = password !== "";
+      status.upstream = upstream.enabled ? `${upstream.host}:${upstream.port}` : null;
+    }),
+    setReverse: (reverse) => after(() => {
+      const wrong = reverse.find(({ target }) => !/^https?:\/\//.test(target));
+      if (wrong) throw `${wrong.port}: the server must look like https://api.example.com`;
+      connections.reverse = reverse.map((one) => ({ ...one, error: null }));
+    }),
+    addClientCertificate: (path, password, hosts) => after(() => {
+      if (password === "") throw "the file has a password";
+      connections.certificates.push({ id: Date.now(), name: path.split("\\").at(-1)!, hosts, error: null });
+    }),
+    removeClientCertificate: (id) => after(() => {
+      connections.certificates = connections.certificates.filter((one) => one.id !== id);
+    }),
+    addSchemas: (folder) => after(() => {
+      connections.schemas.push({ path: folder ? "C:\\more\\protos" : "C:\\more\\cart.proto", messages: 3, errors: [] });
+    }),
+    removeSchema: (path) => after(() => {
+      connections.schemas = connections.schemas.filter((one) => one.path !== path);
+    }),
+    phones: async () => structuredClone({
+      on: status.network, devices,
+      addresses: status.network ? ["192.168.1.10 Wi-Fi", "172.20.0.1 vEthernet"].map((text) => {
+        const [address, network] = text.split(" ") as [string, string];
+        return { address, network, link: `http://${address}:9090/k7mq2wxhtb`, qr: QR };
+      }) : [],
+    }),
+    setNetwork: (on) => after(() => { status.network = on; }, 200),
+    allowDevice: (address) => after(() => {
+      devices = devices.map((one) => (one.address === address ? { ...one, allowed: true } : one));
+    }),
+    forgetDevice: (address) => after(() => { devices = devices.filter((one) => one.address !== address); }),
     setAi: ({ enabled, port, hosts }) => after(() => {
       status.ai = {
         enabled, port, hosts, error: null, url: enabled ? `http://127.0.0.1:${port}/mcp` : null,
@@ -254,7 +364,9 @@ export function demo(params: URLSearchParams): Backend {
       revision++;
     }),
     choosePath: async (folder) => (folder ? "C:\\mocks" : "C:\\mocks\\cart.json"),
-    waiting: async () => structuredClone({ paused, approvals, rules: revision }),
+    waiting: async () => structuredClone({
+      paused, approvals, rules: revision, strangers: devices.filter((one) => !one.allowed),
+    }),
     pausedMessage: async (id) => ({
       status: id === 2 ? 200 : null, body: '{"made": "up"}',
       headers: [["content-type", "application/json"], ["x-made", "up"]],

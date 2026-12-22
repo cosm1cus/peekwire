@@ -15,7 +15,7 @@ const CATEGORIES: [Category, string][] = [
 
 const FILTER_HELP = `Every word must be found somewhere in the row.
 -word leaves rows out.
-status:4xx  method:post  host:  path:  app:  type:  look at one column.`;
+status:4xx  method:post  host:  path:  app:  type:  op:  look at one column.`;
 
 interface Props {
   backend: Backend;
@@ -32,6 +32,7 @@ interface Props {
   onCompose(): void;
   onAi(): void;
   onRules(): void;
+  onPhones(): void;
 }
 
 export function Toolbar(props: Props) {
@@ -98,6 +99,14 @@ export function Toolbar(props: Props) {
           Rules{rules > 0 && ` ${rules}`}
         </button>
         <button
+          className={status?.network ? "ai on" : "ai"}
+          title="See the traffic of phones and other devices"
+          onClick={props.onPhones}
+        >
+          <i aria-hidden="true" />
+          Phones
+        </button>
+        <button
           className={status?.ai.url ? "ai on" : "ai"}
           title="Let an AI assistant work with the recorded traffic"
           onClick={props.onAi}
@@ -119,7 +128,10 @@ export function Toolbar(props: Props) {
         >
           System proxy <i aria-hidden="true" />
         </button>
-        <button onClick={props.onSettings} title="Settings">
+        <button
+          onClick={props.onSettings}
+          title={status?.upstream ? `Settings. Goes through ${status.upstream}` : "Settings"}
+        >
           <code>{status?.address ?? "not running"}</code>
         </button>
       </div>

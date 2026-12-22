@@ -35,6 +35,10 @@ export interface Summary {
   byRules: boolean;
   /** Waits at a breakpoint. */
   paused: boolean;
+  /** What a GraphQL request asks for, such as `query Me`. */
+  operation: string | null;
+  /** The failure that GraphQL or gRPC reports in an answer with a good status. */
+  problem: string | null;
 }
 
 export interface Changes {
@@ -61,14 +65,20 @@ export interface FlowDetail extends Summary {
   requestVersion: string;
   requestHeaders: [string, string][];
   requestBody: BodyInfo;
+  requestTrailers: [string, string][];
   responseVersion: string;
   responseHeaders: [string, string][];
   responseBody: BodyInfo;
+  responseTrailers: [string, string][];
   server: {
     address: string | null;
     tlsVersion: string | null;
     cipher: string | null;
     reused: boolean;
+    /** The other proxy on the way to it. */
+    proxy: string | null;
+    /** Whether it got the client certificate it asked for. `null` if it did not ask. */
+    clientCertificate: boolean | null;
   } | null;
   phases: Record<PhaseName, number | null>;
   messagesEvicted: number;
@@ -238,8 +248,89 @@ export interface Approval {
 export interface Waiting {
   paused: Paused[];
   approvals: Approval[];
+  /** Devices that want to use the proxy but may not yet. */
+  strangers: Device[];
   /** Another number means that the rules changed. */
   rules: number;
+}
+
+export interface ServerEvent {
+  /** `null` for the usual kind, `message`. */
+  event: string | null;
+  id: string | null;
+  data: string;
+  unfinished: boolean;
+}
+
+export interface ProtoMessage {
+  size: number;
+  typeName: string | null;
+  text: string;
+  isJson: boolean;
+  note: string | null;
+}
+
+/** A body of a known protocol, taken apart. */
+export type Special =
+  | {
+      kind: "graphQl";
+      operations: { kind: string | null; name: string | null; query: string | null; variables: unknown }[];
+    }
+  | { kind: "events"; events: ServerEvent[]; more: boolean }
+  | {
+      kind: "messages";
+      messages: ProtoMessage[];
+      trailers: [string, string][];
+      /** The rest is missing. */
+      cut: boolean;
+      /** The type is unknown, so the user may choose it. */
+      choose: boolean;
+    };
+
+/** Another proxy to go through. */
+export interface Upstream {
+  enabled: boolean;
+  kind: "http" | "socks5";
+  host: string;
+  port: number;
+  user: string;
+  /** Hosts that are reached without it. */
+  direct: string[];
+}
+
+/** A port that stands in for a server. */
+export interface Reverse {
+  port: number;
+  target: string;
+}
+
+/** Everything between the proxy and other machines. */
+export interface Connections {
+  upstream: Upstream;
+  hasPassword: boolean;
+  reverse: (Reverse & { error: string | null })[];
+  certificates: { id: number; name: string; hosts: string; error: string | null }[];
+  schemas: { path: string; messages: number; errors: string[] }[];
+}
+
+/** Another device on the network. */
+export interface Device {
+  address: string;
+  name: string | null;
+  allowed: boolean;
+  connected: boolean;
+  trusts: boolean;
+}
+
+export interface Phones {
+  on: boolean;
+  addresses: {
+    address: string;
+    network: string;
+    link: string;
+    qr: { size: number; path: string } | null;
+  }[];
+  devices: Device[];
 }
 
 export interface Status {
@@ -251,6 +342,10 @@ export interface Status {
   bypass: string[];
   rejected: RejectedHost[];
   ai: AiSettings & { url: string | null; token: string | null; error: string | null };
+  /** Other devices can reach the proxy. */
+  network: boolean;
+  /** The other proxy that everything goes through. */
+  upstream: string | null;
   systemProxy: boolean;
   systemProxySupported: boolean;
   certificatePath: string;
@@ -269,6 +364,10 @@ export interface Backend {
   changes(revision: number): Promise<Changes>;
   flow(id: number): Promise<FlowDetail | null>;
   body(id: number, request: boolean, limit: number): Promise<BodyContent>;
+  /** `null` if the body is nothing special. `chosen` is the type of its messages. */
+  view(id: number, request: boolean, chosen: string | null): Promise<Special | null>;
+  /** All types in the `.proto` files. */
+  messageTypes(): Promise<string[]>;
   messages(id: number, skip: number): Promise<Message[]>;
   clear(): Promise<void>;
   setPaused(paused: boolean): Promise<void>;
@@ -280,6 +379,18 @@ export interface Backend {
   setBypass(hosts: string[]): Promise<void>;
   setPort(port: number): Promise<void>;
   decryptAgain(rejected: RejectedHost): Promise<void>;
+  connections(): Promise<Connections>;
+  /** A `password` of `null` keeps the old one. */
+  setUpstream(upstream: Upstream, password: string | null): Promise<void>;
+  setReverse(reverse: Reverse[]): Promise<void>;
+  addClientCertificate(path: string, password: string, hosts: string): Promise<void>;
+  removeClientCertificate(id: number): Promise<void>;
+  addSchemas(folder: boolean): Promise<void>;
+  removeSchema(path: string): Promise<void>;
+  phones(): Promise<Phones>;
+  setNetwork(on: boolean): Promise<void>;
+  allowDevice(address: string): Promise<void>;
+  forgetDevice(address: string): Promise<void>;
   setAi(settings: AiSettings): Promise<void>;
   replaceAiToken(): Promise<void>;
   aiLog(): Promise<AiAction[]>;
@@ -320,6 +431,8 @@ const tauri: Backend = {
     const reply = new Uint8Array(await invoke<ArrayBuffer>("body", { id, request, limit }));
     return { note: NOTES[reply[0] ?? 0] ?? "whole", data: reply.subarray(1) };
   },
+  view: (id, request, chosen) => invoke("view", { id, request, chosen }),
+  messageTypes: () => invoke("message_types"),
   messages: (id, skip) => invoke("messages", { id, skip }),
   clear: () => invoke("clear"),
   setPaused: (paused) => invoke("set_paused", { paused }),
@@ -331,6 +444,18 @@ const tauri: Backend = {
   setBypass: (hosts) => invoke("set_bypass", { hosts }),
   setPort: (port) => invoke("set_port", { port }),
   decryptAgain: ({ host, app }) => invoke("decrypt_again", { host, appName: app }),
+  connections: () => invoke("connections"),
+  setUpstream: (settings, password) => invoke("set_upstream", { settings, password }),
+  setReverse: (reverse) => invoke("set_reverse", { reverse }),
+  addClientCertificate: (path, password, hosts) =>
+    invoke("add_client_certificate", { path, password, hosts }),
+  removeClientCertificate: (id) => invoke("remove_client_certificate", { id }),
+  addSchemas: (folder) => invoke("add_schemas", { folder }),
+  removeSchema: (path) => invoke("remove_schema", { path }),
+  phones: () => invoke("phones"),
+  setNetwork: (on) => invoke("set_network", { on }),
+  allowDevice: (address) => invoke("allow_device", { address }),
+  forgetDevice: (address) => invoke("forget_device", { address }),
   setAi: ({ enabled, port, hosts }) => invoke("set_ai", { settings: { enabled, port, hosts } }),
   replaceAiToken: () => invoke("replace_ai_token"),
   aiLog: () => invoke("ai_log"),

@@ -7,6 +7,7 @@ import { Detail } from "./Detail";
 import { EMPTY_QUERY } from "./filter";
 import { PausedDialog } from "./PausedDialog";
 import { addressOf, likeResponse, newAction, newRule } from "./rules";
+import { PhonesDialog } from "./PhonesDialog";
 import { RulesDialog } from "./RulesDialog";
 import { SaveDialog } from "./SaveDialog";
 import { SettingsDialog } from "./SettingsDialog";
@@ -24,12 +25,12 @@ export interface Actions {
 }
 
 type Open =
-  | { dialog: "settings" | "ai" | "save" }
+  | { dialog: "settings" | "ai" | "save" | "phones" }
   | { dialog: "compose"; from: number | null }
   | { dialog: "rules"; edit: Rule | null }
   | { dialog: "paused"; first: number };
 
-const NOTHING: Waiting = { paused: [], approvals: [], rules: 0 };
+const NOTHING: Waiting = { paused: [], approvals: [], strangers: [], rules: 0 };
 /** Longer answers are cut before they go into a rule. */
 const MAX_LOCAL = 4 * 1024 * 1024;
 
@@ -46,6 +47,8 @@ export function App({ backend }: { backend: Backend }) {
   const [waiting, setWaiting] = useState(NOTHING);
   /** Up to this one, the user wants to decide later. */
   const [putOff, setPutOff] = useState(0);
+  /** Devices the user does not want to hear about. */
+  const [ignored, setIgnored] = useState<string[]>([]);
   const filterInput = useRef<HTMLInputElement>(null);
   const detail = useSplit("detail-height", 340, 140, "y");
   const sidebar = useSplit("sidebar-width", 220, 140, "x");
@@ -156,6 +159,8 @@ export function App({ backend }: { backend: Backend }) {
 
   const [approval] = waiting.approvals;
   const [firstPaused] = waiting.paused;
+  const stranger = waiting.strangers.find(({ address }) => !ignored.includes(address));
+  const phones = () => setOpen({ dialog: "phones" });
 
   const openFile = () =>
     run(async () => {
@@ -188,6 +193,7 @@ export function App({ backend }: { backend: Backend }) {
         onOpen={() => void openFile()}
         onSave={() => setOpen({ dialog: "save" })}
         onCompose={() => setOpen({ dialog: "compose", from: null })}
+        onPhones={phones}
         onAi={() => setOpen({ dialog: "ai" })}
       />
       {(notice ?? status?.error) && (
@@ -206,6 +212,21 @@ export function App({ backend }: { backend: Backend }) {
             <b>{approval.client}</b> asks for permission: {approval.title}
           </span>
           <button onClick={() => setPutOff(approval.id - 1)}>Decide</button>
+        </div>
+      )}
+      {stranger && (
+        <div className="waiting" role="status">
+          <span>
+            <b>{stranger.name ?? "A device"}</b> at {stranger.address} wants to use PeekWire as its
+            proxy.
+          </span>
+          <button
+            disabled={busy}
+            onClick={() => void run(() => backend.allowDevice(stranger.address))}
+          >
+            Allow
+          </button>
+          <button onClick={() => setIgnored([...ignored, stranger.address])}>Ignore</button>
         </div>
       )}
       {firstPaused && (
@@ -235,6 +256,7 @@ export function App({ backend }: { backend: Backend }) {
               actions={actions}
               status={status}
               trust={trust}
+              onPhones={phones}
             />
           ) : (
             <Table
@@ -278,6 +300,9 @@ export function App({ backend }: { backend: Backend }) {
           trust={trust}
           onClose={close}
         />
+      )}
+      {open?.dialog === "phones" && (
+        <PhonesDialog backend={backend} actions={actions} onClose={close} />
       )}
       {open?.dialog === "ai" && status && (
         <AiDialog

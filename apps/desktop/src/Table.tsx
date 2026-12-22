@@ -168,7 +168,10 @@ const Row = memo(function Row({ flow, top, selected, onSelect }: RowProps) {
       </div>
       <div>{flow.method}</div>
       <div title={flow.host}>{flow.host}</div>
-      <div title={flow.url}>{pathOf(flow) || flow.error || OPAQUE[flow.kind]}</div>
+      <div title={flow.operation ? `${flow.operation}\n${flow.url}` : flow.url}>
+        {flow.operation && <b>{flow.operation} </b>}
+        {pathOf(flow) || flow.error || OPAQUE[flow.kind]}
+      </div>
       <div>{appOf(flow)}</div>
       <div>{flow.kind === "webSocket" ? "websocket" : shortType(flow.mime)}</div>
       <div className="end">{flow.responseSize > 0 ? size(flow.responseSize) : ""}</div>
@@ -179,6 +182,13 @@ const Row = memo(function Row({ flow, top, selected, onSelect }: RowProps) {
 
 export function StatusLabel({ flow }: { flow: Summary }) {
   if (flow.paused) return <b className="status paused">Paused</b>;
+  if (flow.status !== null && flow.problem !== null) {
+    return (
+      <b className="status s5" title={flow.problem}>
+        {flow.status} !
+      </b>
+    );
+  }
   if (flow.status !== null) {
     return <b className={`status s${Math.floor(flow.status / 100)}`}>{flow.status}</b>;
   }

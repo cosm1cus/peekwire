@@ -8,25 +8,34 @@ import { search, searchKeymap } from "@codemirror/search";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Backend, BodyContent, BodyInfo } from "./api";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import type { Backend, BodyContent, BodyInfo, Special } from "./api";
 import { hexLine, isText, prettyJson, size } from "./format";
+import { SPECIAL_NAMES, SpecialView } from "./SpecialView";
 import { useRows } from "./useRows";
 
 const FIRST_LOOK = 2_000_000;
 const EVERYTHING = 64 * 1024 * 1024;
 
-type Mode = "pretty" | "text" | "hex" | "image";
+type Mode = "special" | "pretty" | "text" | "hex" | "image";
+
+/** Worth asking the Rust side to take the body apart. */
+const SPECIAL = /^(text\/event-stream|application\/.*(grpc|protobuf|protobuffer))/;
+
+/** The types the user chose for messages without a schema, by address. */
+const chosenTypes = new Map<string, string>();
 
 interface Props {
   backend: Backend;
   id: number;
+  url: string;
+  isGraphQl: boolean;
   request: boolean;
   info: BodyInfo;
   mime: string;
 }
 
-export function BodyView({ backend, id, request, info, mime }: Props) {
+export function BodyView({ backend, id, url, isGraphQl, request, info, mime }: Props) {
   const [limit, setLimit] = useState(FIRST_LOOK);
   const [content, setContent] = useState<BodyContent | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +50,21 @@ export function BodyView({ backend, id, request, info, mime }: Props) {
       current = false;
     };
   }, [backend, id, request, limit, info.kept]);
+
+  const place = `${request} ${url.split("?")[0]}`;
+  const [type, setType] = useState(chosenTypes.get(place) ?? null);
+  const [special, setSpecial] = useState<Special | null>(null);
+  const isSpecial = SPECIAL.test(mime) || (request && isGraphQl);
+  useEffect(() => {
+    if (!isSpecial) return;
+    let current = true;
+    // Failing is no reason to show an error: the body itself is there.
+    const look = backend.view(id, request, type).catch(() => null);
+    void look.then((found) => current && setSpecial(found));
+    return () => {
+      current = false;
+    };
+  }, [backend, id, request, type, isSpecial, info.kept]);
 
   if (error) return <p className="empty">{error}</p>;
   if (info.evicted) {
@@ -62,12 +86,39 @@ export function BodyView({ backend, id, request, info, mime }: Props) {
           <button onClick={() => setLimit(EVERYTHING)}>Load all</button>
         </p>
       )}
-      <ContentView data={content.data} mime={mime} />
+      <ContentView
+        data={content.data}
+        mime={mime}
+        special={
+          special && {
+            name: SPECIAL_NAMES[special.kind],
+            content: (
+              <SpecialView
+                backend={backend}
+                special={special}
+                chosen={type}
+                onChoose={(type) => {
+                  if (type === null) chosenTypes.delete(place);
+                  else chosenTypes.set(place, type);
+                  setType(type);
+                }}
+              />
+            ),
+          }
+        }
+      />
     </div>
   );
 }
 
-export function ContentView({ data, mime }: { data: Uint8Array; mime: string }) {
+interface ContentProps {
+  data: Uint8Array;
+  mime: string;
+  /** Another way to look at it, better than the others. */
+  special?: { name: string; content: ReactNode } | null;
+}
+
+export function ContentView({ data, mime, special }: ContentProps) {
   const text = useMemo(() => (isText(data) ? new TextDecoder().decode(data) : null), [data]);
   const pretty = useMemo(
     // Servers often send JSON under another type.
@@ -75,6 +126,7 @@ export function ContentView({ data, mime }: { data: Uint8Array; mime: string }) 
     [text],
   );
   const modes: Mode[] = [];
+  if (special) modes.push("special");
   if (mime.startsWith("image/")) modes.push("image");
   if (pretty !== null) modes.push("pretty");
   if (text !== null) modes.push("text");
@@ -86,10 +138,11 @@ export function ContentView({ data, mime }: { data: Uint8Array; mime: string }) 
       <div className="modes" role="group" aria-label="Show as">
         {modes.map((name) => (
           <button key={name} aria-pressed={name === mode} onClick={() => setChosen(name)}>
-            {name === "pretty" ? "JSON" : name[0]!.toUpperCase() + name.slice(1)}
+            {name === "special" ? special?.name : name === "pretty" ? "JSON" : name[0]!.toUpperCase() + name.slice(1)}
           </button>
         ))}
       </div>
+      {mode === "special" && special?.content}
       {mode === "image" && <Picture data={data} mime={mime} />}
       {mode === "hex" && <Hex data={data} />}
       {mode === "pretty" && <Code text={pretty ?? ""} mime="application/json" />}
@@ -155,7 +208,7 @@ const LANGUAGES: [RegExp, () => Extension][] = [
 /** Highlighting a longer text would take too long. */
 const MAX_HIGHLIGHTED = 1_000_000;
 
-function Code({ text, mime }: { text: string; mime: string }) {
+export function Code({ text, mime }: { text: string; mime: string }) {
   const parent = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!parent.current) return;
