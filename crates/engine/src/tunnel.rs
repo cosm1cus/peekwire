@@ -12,7 +12,7 @@ use rama::{
     io::{Bridge, BridgeIo, Io},
     net::{
         ConnectorTargetInputExt, Protocol,
-        client::{ConnectRequest, ConnectionErrorKind, ConnectorService},
+        client::{ConnectRequest, ConnectionErrorKind, ConnectorService, ConnectorTarget},
         proxy::{IoForwardError, IoForwardService},
     },
     tcp::TcpStream,
@@ -23,6 +23,7 @@ use crate::{
     connect::{Connector, Quiet, ServerSide, client, target},
     event::{Event, FlowId, Recorder, TunnelReason},
     hosts::HostList,
+    local::OUR_HOST,
     rejection::Rejections,
     send::Own,
 };
@@ -76,6 +77,14 @@ struct PassOn(TunnelReason);
 /// How long to wait for a server that rules may not even need.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
 
+/// Where a tunnel leads.
+pub(crate) enum Way {
+    /// To its server. Nobody may look inside if there is a reason.
+    Server(TcpStream, Option<TunnelReason>),
+    /// Only to us. Rules or our own pages answer.
+    Alone,
+}
+
 /// Opens tunnels. The server is connected first, so that an application learns
 /// at once if it cannot be reached.
 #[derive(Clone)]
@@ -89,6 +98,54 @@ pub(crate) struct OpenTunnel<S, O> {
 }
 
 impl<S, O> OpenTunnel<S, O> {
+    /// Connect to the server, if it is needed. On failure, there is no tunnel.
+    pub(crate) async fn open(
+        &self,
+        target: &ConnectorTarget,
+        extensions: &Extensions,
+    ) -> Result<Way, ConnectionErrorKind> {
+        let (host, port) = (target.host().to_string(), target.port());
+        if host.eq_ignore_ascii_case(OUR_HOST) {
+            return Ok(Way::Alone);
+        }
+        let pass_on = self.pass_on(extensions, &host).await;
+        let rules = &self.connector.rules;
+        if pass_on.is_none() && rules.replaces(&host, port) {
+            return Ok(Way::Alone);
+        }
+        let is_final = pass_on.is_some() || !rules.may_answer(&host);
+        let extensions = extensions.fork();
+        let mut limit = Duration::MAX;
+        if !is_final {
+            extensions.insert(Quiet);
+            limit = SHORT_WAIT;
+        }
+        let connect = ConnectRequest::for_target(target.clone(), extensions);
+        match timeout(limit, self.connector.connect(connect)).await {
+            Ok(Ok(established)) => Ok(Way::Server(established.conn, pass_on)),
+            Ok(Err(error)) if is_final => Err(error.kind()),
+            Ok(Err(_)) | Err(_) => Ok(Way::Alone),
+        }
+    }
+
+    /// Relay until one side ends.
+    pub(crate) async fn serve_way(&self, way: Way, ingress: Upgraded) -> Result<(), BoxError>
+    where
+        S: Service<BridgeIo<Upgraded, TcpStream>, Output = (), Error: Into<BoxError>>,
+        O: Service<Upgraded, Output = (), Error: Into<BoxError>>,
+    {
+        match way {
+            Way::Server(egress, pass_on) => {
+                if let Some(reason) = pass_on {
+                    ingress.extensions().insert(PassOn(reason));
+                }
+                let bridge = Bridge::io(ingress, egress);
+                self.tunnel.serve(bridge).await.map_err(Into::into)
+            }
+            Way::Alone => self.alone.serve(ingress).await.map_err(Into::into),
+        }
+    }
+
     async fn pass_on(&self, extensions: &Extensions, host: &str) -> Option<TunnelReason> {
         // Our own requests accept our certificate everywhere.
         if extensions.get_ref::<Own>().is_some() {
@@ -116,55 +173,16 @@ where
         let target = req
             .connector_target_with_default_port(Protocol::HTTP_DEFAULT_PORT)
             .ok_or_else(|| respond(StatusCode::BAD_REQUEST))?;
-        let (host, port) = (target.host().to_string(), target.port());
-        let pass_on = self.pass_on(req.extensions(), &host).await;
-        let rules = &self.connector.rules;
-        let is_needed = pass_on.is_some() || !rules.replaces(&host, port);
-        let is_final = pass_on.is_some() || !rules.may_answer(&host);
-
-        let extensions = req.extensions().fork();
-        let mut limit = Duration::MAX;
-        if !is_final {
-            extensions.insert(Quiet);
-            limit = SHORT_WAIT;
-        }
-        let connected = if is_needed {
-            let connect = ConnectRequest::for_target(target.clone(), extensions);
-            let connecting = self.connector.connect(connect);
-            match timeout(limit, connecting).await {
-                Ok(Ok(established)) => Some(established.conn),
-                Ok(Err(error)) if is_final => {
-                    return Err(respond(match error.kind() {
-                        ConnectionErrorKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
-                        _ => StatusCode::BAD_GATEWAY,
-                    }));
-                }
-                Ok(Err(_)) | Err(_) => None,
-            }
-        } else {
-            None
-        };
-
+        let way = self.open(&target, req.extensions()).await.map_err(|kind| {
+            respond(match kind {
+                ConnectionErrorKind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+                _ => StatusCode::BAD_GATEWAY,
+            })
+        })?;
         let response = UpgradeResponse::new(req, respond(StatusCode::OK)).with_extension(target);
-        Ok(match connected {
-            Some(egress) => {
-                let tunnel = self.tunnel.clone();
-                let response = match pass_on {
-                    Some(reason) => response.with_extension(PassOn(reason)),
-                    None => response,
-                };
-                response.with_handler(move |upgraded| async move {
-                    let bridge = Bridge::io(upgraded, egress);
-                    tunnel.serve(bridge).await.map_err(Into::into)
-                })
-            }
-            None => {
-                let alone = self.alone.clone();
-                response.with_handler(move |upgraded| async move {
-                    alone.serve(upgraded).await.map_err(Into::into)
-                })
-            }
-        })
+        let this = self.clone();
+        Ok(response
+            .with_handler(move |upgraded| async move { this.serve_way(way, upgraded).await }))
     }
 }
 

@@ -75,6 +75,17 @@ pub struct TlsSession {
     pub version: String,
     pub cipher: String,
     pub handshake: Duration,
+    pub client_certificate: ClientCertificate,
+}
+
+/// Whether the server wanted to see a certificate from its client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClientCertificate {
+    #[default]
+    NotAsked,
+    /// It asked, but none fits this host.
+    Missing,
+    Sent,
 }
 
 /// How a connection to a server came about.
@@ -86,6 +97,8 @@ pub struct ServerConnection {
     pub dns: Option<Duration>,
     pub connect: Duration,
     pub tls: Option<TlsSession>,
+    /// The other proxy it leads through. Then `address` belongs to that.
+    pub proxy: Option<String>,
 }
 
 /// When a server connection was opened, seen from an exchange on it.
@@ -177,6 +190,12 @@ pub enum Event {
         id: FlowId,
         direction: Direction,
         data: Bytes,
+    },
+    /// Headers that followed a body.
+    Trailers {
+        id: FlowId,
+        direction: Direction,
+        headers: Vec<Header>,
     },
     BodyEnd {
         id: FlowId,

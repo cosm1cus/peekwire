@@ -74,6 +74,20 @@ fn check_headers(headers: &[Header]) -> Result<(), String> {
     })
 }
 
+/// Whether a body may go on for as long as the application likes. Waiting for
+/// its end could block both sides.
+fn is_stream(headers: &[Header]) -> bool {
+    find(headers, "content-type").is_some_and(|header| {
+        let kind = header.value.to_ascii_lowercase();
+        let kinds: [&[u8]; 3] = [
+            b"text/event-stream",
+            b"application/grpc",
+            b"application/connect+",
+        ];
+        kinds.iter().any(|stream| kind.starts_with(stream))
+    })
+}
+
 impl Exchange {
     /// How long to wait, and how fast each body may go.
     pub(crate) fn speed(&self) -> (Duration, Pace, Pace) {
@@ -129,7 +143,7 @@ impl Exchange {
         }
 
         let (mut parts, body) = req.into_parts();
-        let held = if self.plan.needs_body(Side::Request) {
+        let held = if self.plan.needs_body(Side::Request) && !is_stream(&self.request.headers) {
             self.hold(body, &self.request.headers).await
         } else {
             Held::untouched(body)
@@ -228,12 +242,7 @@ impl Exchange {
             headers: before.clone(),
             body: None,
         };
-        let is_stream = find(&before, "content-type").is_some_and(|h| {
-            h.value
-                .to_ascii_lowercase()
-                .starts_with(b"text/event-stream")
-        });
-        let held = if self.plan.needs_body(Side::Response) && !is_stream {
+        let held = if self.plan.needs_body(Side::Response) && !is_stream(&before) {
             self.hold(body, &before).await
         } else {
             Held::untouched(body)

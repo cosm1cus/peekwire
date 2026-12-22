@@ -13,9 +13,7 @@ use rama::{
     net::client::ConnectorTarget,
     tls::rustls::{client::TlsStream as ServerStream, server},
 };
-use rustls::{
-    ClientConfig, ServerConfig, crypto::CryptoProvider, server::Acceptor, sign::SingleCertAndKey,
-};
+use rustls::{ServerConfig, crypto::CryptoProvider, server::Acceptor, sign::SingleCertAndKey};
 use tokio::time::timeout;
 use tokio_rustls::{LazyConfigAcceptor, StartHandshake};
 
@@ -24,6 +22,7 @@ use crate::{
     capture::Intercepted,
     connect::{ServerSide, client, connect_tls, http_version, target},
     event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSide},
+    identity::ServerTls,
     rejection::{Rejection, Rejections},
     rules::Rules,
     send::Own,
@@ -38,8 +37,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub(crate) struct TlsIntercept<S, O> {
     pub(crate) terminate: Terminate,
-    /// Verifies server certificates. ALPN is filled in per connection.
-    pub(crate) client_config: Arc<ClientConfig>,
+    pub(crate) server_tls: ServerTls,
     pub(crate) rejections: Arc<Rejections>,
     pub(crate) rules: Arc<Rules>,
     pub(crate) recorder: Arc<dyn Recorder>,
@@ -162,7 +160,7 @@ impl<S, O> TlsIntercept<S, O> {
     {
         let hello = Hello::read(ingress).await?;
         let offered = hello.offered.clone();
-        let connected = connect_tls(&self.client_config, &hello.host, offered, egress).await;
+        let connected = connect_tls(&self.server_tls, &hello.host, offered, egress).await;
         let (egress, tls) = match connected {
             Ok(connected) => connected,
             Err(_) if self.rules.may_answer(&hello.host) => {

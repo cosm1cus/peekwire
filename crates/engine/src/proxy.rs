@@ -8,19 +8,22 @@ use rama::{
     Layer, Service,
     error::BoxError,
     extensions::ExtensionsRef,
-    graceful::{Cause, Scope},
+    graceful::{Cause, Scope, WeakScope},
     http::{
-        client::EasyHttpWebClient,
+        Body,
+        client::{EasyHttpWebClient, HttpConnector},
         layer::{
             map_response_body::MapResponseBodyLayer,
             remove_header::{RemoveRequestHeaderLayer, RemoveResponseHeaderLayer},
-            upgrade::{UpgradeLayer, mitm::HttpUpgradeMitmRelayLayer},
+            upgrade::{UpgradeLayer, Upgraded, mitm::HttpUpgradeMitmRelayLayer},
+            version_adapter::RequestVersionAdapter,
         },
         matcher::MethodMatcher,
         proxy::mitm::{DefaultErrorResponse, HttpMitmRelay},
         server::HttpServer,
         ws::handshake::matcher::HttpWebSocketRelayServiceRequestMatcher,
     },
+    io::BridgeIo,
     layer::{ArcLayer, ConsumeErrLayer},
     net::{http::server::HttpPeekRouter, proxy::IoForwardService, stream::SocketInfo},
     tcp::{TcpStream, server::TcpListener},
@@ -33,14 +36,19 @@ use crate::{
     ca::CertAuthority,
     capture::{CaptureLayer, RelayWebSocket},
     connect::{Client, Connector, RequestConnector},
+    devices::{AdmitLayer, Devices, Peer},
     event::{ClientId, Event, Recorder, TunnelReason},
     hosts::HostList,
+    identity::{ClientIdentities, ServerTls},
     local::LocalPageLayer,
     rejection::Rejections,
+    reverse::{RebaseLayer, Reverse},
     rules::Rules,
     send::{Own, OwnConnections, Sender},
+    socks::{self, ServeSocks},
     tls::{Terminate, TlsAlone, TlsIntercept},
     tunnel::{Forward, OpenTunnel, TunnelEntry},
+    upstream::{HandOver, Upstream},
 };
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -52,6 +60,14 @@ pub struct ProxyConfig {
     pub bypass: Arc<HostList>,
     pub rejections: Arc<Rejections>,
     pub rules: Arc<Rules>,
+    /// Sends everything through another proxy.
+    pub upstream: Arc<Upstream>,
+    /// For servers that want to see a certificate.
+    pub identities: Arc<ClientIdentities>,
+    /// Decides who may use the proxy if it listens to the network.
+    pub devices: Arc<Devices>,
+    /// Further ports that stand in for servers. They listen where the proxy does.
+    pub reverse: Vec<Reverse>,
     /// Trust only these roots for server certificates instead of the operating system's.
     pub server_roots: Option<Vec<CertificateDer<'static>>>,
 }
@@ -65,6 +81,10 @@ impl ProxyConfig {
             bypass: Arc::default(),
             rejections: Arc::default(),
             rules: Arc::default(),
+            upstream: Arc::default(),
+            identities: Arc::default(),
+            devices: Arc::default(),
+            reverse: Vec::new(),
             server_roots: None,
         }
     }
@@ -85,11 +105,18 @@ pub struct ProxyHandle {
     addr: SocketAddr,
     scope: Option<Scope>,
     sender: Sender,
+    reverse: Vec<Result<SocketAddr, String>>,
 }
 
 impl ProxyHandle {
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The addresses of the reverse ports, or why they could not be opened, in
+    /// the order they were given.
+    pub fn reverse(&self) -> &[Result<SocketAddr, String>] {
+        &self.reverse
     }
 
     /// Makes requests of our own through this proxy.
@@ -119,7 +146,7 @@ pub async fn start(
     config: ProxyConfig,
     recorder: Arc<dyn Recorder>,
 ) -> Result<ProxyHandle, StartError> {
-    let client_config = Arc::new(client_config(config.server_roots)?);
+    let server_tls = ServerTls::new(client_config(config.server_roots)?, config.identities);
     let scope = Scope::new().with_grace(SHUTDOWN_GRACE);
     let weak = scope.clone_weak();
 
@@ -135,19 +162,23 @@ pub async fn start(
     let connector = Connector {
         recorder: recorder.clone(),
         rules: config.rules.clone(),
+        upstream: config.upstream.clone(),
     };
     // For requests that do not use the server connection of a tunnel.
-    let outside = EasyHttpWebClient::connector_builder(weak.clone())
-        .with_custom_tcp_connector(RequestConnector {
-            connector: connector.clone(),
-            client_config: client_config.clone(),
-        })
-        .without_dns_connector()
-        .without_proxy_support()
-        .without_tls_support()
-        .with_default_http_connector()
-        .without_connection_pool()
-        .build_client();
+    let request_connector = RequestConnector {
+        connector: connector.clone(),
+        tls: server_tls.clone(),
+    };
+    // Not from rama's builder, whose clients drop the login for another proxy.
+    let outside = EasyHttpWebClient::new(RequestVersionAdapter::new(
+        HttpConnector::<_, Body>::new(request_connector, weak.clone()),
+    ));
+    let outside = HandOver(config.upstream).into_layer(outside);
+    let pages = |in_tunnel| LocalPageLayer {
+        ca: config.ca.clone(),
+        devices: config.devices.clone(),
+        in_tunnel,
+    };
     let web_socket = HttpUpgradeMitmRelayLayer::new(
         weak.clone(),
         HttpWebSocketRelayServiceRequestMatcher::new(RelayWebSocket::new(recorder.clone())),
@@ -158,18 +189,19 @@ pub async fn start(
         outside: None,
     };
     // For everything that arrives without a server connection of its own.
-    let alone = HttpServer::auto(weak.clone()).service(Arc::new(
-        (
-            ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            MapResponseBodyLayer::new_boxed_streaming_body(),
-            RemoveRequestHeaderLayer::hop_by_hop(),
-            RemoveResponseHeaderLayer::hop_by_hop(),
-            capture.clone(),
-            web_socket.clone(),
-            ArcLayer::new(),
-        )
-            .into_layer(outside.clone()),
-    ));
+    let answer = (
+        ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+        MapResponseBodyLayer::new_boxed_streaming_body(),
+        RemoveRequestHeaderLayer::hop_by_hop(),
+        RemoveResponseHeaderLayer::hop_by_hop(),
+        capture.clone(),
+        web_socket.clone(),
+        ArcLayer::new(),
+    )
+        .into_layer(outside.clone())
+        .boxed();
+    let alone =
+        HttpServer::auto(weak.clone()).service(Arc::new(pages(true).into_layer(answer.clone())));
 
     let relay = HttpMitmRelay::new(weak.clone()).with_http_middleware((
         ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
@@ -191,9 +223,9 @@ pub async fn start(
     let tls = TlsIntercept {
         terminate: Terminate {
             ca: config.ca.clone(),
-            provider: client_config.crypto_provider().clone(),
+            provider: server_tls.provider().clone(),
         },
-        client_config,
+        server_tls,
         rejections: config.rejections.clone(),
         rules: config.rules,
         recorder: recorder.clone(),
@@ -206,20 +238,25 @@ pub async fn start(
         rejections: config.rejections,
         alone: Arc::new(
             ConsumeErrLayer::trace_as_debug()
-                .into_layer(TlsPeekRouter::new(TlsAlone(tls.clone())).with_fallback(alone)),
+                .into_layer(TlsPeekRouter::new(TlsAlone(tls.clone())).with_fallback(alone.clone())),
         ),
         tunnel: Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
             forward: forward(TunnelReason::Bypassed),
-            inner: TlsPeekRouter::new(tls).with_fallback(tunnelled),
+            inner: TlsPeekRouter::new(tls.clone()).with_fallback(tunnelled),
         })),
+    };
+    let socks = ServeSocks {
+        open: connect.clone(),
+        devices: config.devices.clone(),
     };
     // Requests for http:// URLs arrive whole instead of through a tunnel.
     let http = HttpServer::auto(weak.clone()).service(Arc::new(
         (
+            AdmitLayer(config.devices.clone()),
             UpgradeLayer::new(weak.clone(), MethodMatcher::CONNECT, connect),
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
             MapResponseBodyLayer::new_boxed_streaming_body(),
-            LocalPageLayer(config.ca.clone()),
+            pages(false),
             capture,
             RemoveRequestHeaderLayer::hop_by_hop(),
             RemoveResponseHeaderLayer::hop_by_hop(),
@@ -227,10 +264,50 @@ pub async fn start(
             .into_layer(outside),
     ));
     let own = OwnConnections::default();
-    scope.spawn_task(listener.serve(Accept {
+    let accept = Accept {
         recorder,
         own: own.clone(),
-        inner: http,
+        scope: weak.clone(),
+        inner: Arc::new(http),
+    };
+
+    let mut reverse = Vec::new();
+    for Reverse { port, target } in config.reverse {
+        let listen = SocketAddr::new(config.listen.ip(), port);
+        let listener = TcpListener::build(weak.clone()).bind_address(listen).await;
+        let addr = match &listener {
+            Ok(listener) => listener.local_addr().map_err(|e| e.to_string()),
+            Err(error) => Err(format!("{error:#}")),
+        };
+        reverse.push(addr);
+        let Ok(listener) = listener else { continue };
+        let rebase = RebaseLayer {
+            target: target.trim().into(),
+            devices: config.devices.clone(),
+        };
+        let server =
+            HttpServer::auto(weak.clone()).service(Arc::new(rebase.into_layer(answer.clone())));
+        // Applications may also speak TLS with it, if they accept our certificate.
+        let secure = TlsAlone(TlsIntercept {
+            alone: server.clone(),
+            terminate: tls.terminate.clone(),
+            server_tls: tls.server_tls.clone(),
+            rejections: tls.rejections.clone(),
+            rules: tls.rules.clone(),
+            recorder: tls.recorder.clone(),
+            inner: (),
+        });
+        let serve = TlsPeekRouter::new(secure).with_fallback(server);
+        scope.spawn_task(listener.serve(Accept {
+            recorder: accept.recorder.clone(),
+            own: accept.own.clone(),
+            scope: accept.scope.clone(),
+            inner: Arc::new(serve),
+        }));
+    }
+    scope.spawn_task(listener.serve(Speaking {
+        accept,
+        socks: Arc::new(socks),
     }));
 
     Ok(ProxyHandle {
@@ -242,6 +319,7 @@ pub async fn start(
             own,
             scope: weak,
         },
+        reverse,
     })
 }
 
@@ -250,23 +328,24 @@ pub async fn start(
 struct Accept<S> {
     recorder: Arc<dyn Recorder>,
     own: OwnConnections,
+    scope: WeakScope,
     inner: S,
 }
 
-impl<S: Service<TcpStream>> Service<TcpStream> for Accept<S> {
-    type Output = S::Output;
-    type Error = S::Error;
-
-    async fn serve(&self, stream: TcpStream) -> Result<S::Output, S::Error> {
-        let addr: Option<SocketAddr> = stream
-            .extensions()
-            .get_ref::<SocketInfo>()
-            .map(|info| info.peer_addr().into());
+impl<S> Accept<S> {
+    fn identify(&self, stream: &TcpStream) {
+        let extensions = stream.extensions();
+        let info = extensions.get_ref::<SocketInfo>();
+        let peer = info.map(Peer::of);
+        let addr: Option<SocketAddr> = info.map(|info| info.peer_addr().into());
+        if let Some(peer) = peer {
+            extensions.insert(peer);
+        }
         let own = addr.and_then(|addr| self.own.take(addr));
         let client = own.unwrap_or_else(ClientId::next);
-        stream.extensions().insert(Client(client));
+        extensions.insert(Client(client));
         if own.is_some() {
-            stream.extensions().insert(Own);
+            extensions.insert(Own);
         }
         if let Some(addr) = addr {
             self.recorder.record(Event::ClientConnected {
@@ -275,7 +354,51 @@ impl<S: Service<TcpStream>> Service<TcpStream> for Accept<S> {
                 own: own.is_some(),
             });
         }
-        self.inner.serve(stream).await
+    }
+}
+
+impl<S> Service<TcpStream> for Accept<S>
+where
+    S: Service<TcpStream, Output: Send + 'static, Error: Into<BoxError>>,
+{
+    type Output = ();
+    type Error = BoxError;
+
+    async fn serve(&self, stream: TcpStream) -> Result<(), BoxError> {
+        self.identify(&stream);
+        self.inner.serve(stream).await.map(drop).map_err(Into::into)
+    }
+}
+
+/// Finds out by the first byte whether an application speaks HTTP or SOCKS5.
+#[derive(Clone)]
+struct Speaking<S, T, O> {
+    accept: Accept<S>,
+    socks: Arc<ServeSocks<T, O>>,
+}
+
+impl<S, T, O> Service<TcpStream> for Speaking<S, T, O>
+where
+    S: Service<TcpStream, Output: Send + 'static, Error: Into<BoxError>>,
+    T: Service<BridgeIo<Upgraded, TcpStream>, Output = (), Error: Into<BoxError>> + Clone,
+    O: Service<Upgraded, Output = (), Error: Into<BoxError>> + Clone,
+{
+    type Output = ();
+    type Error = BoxError;
+
+    async fn serve(&self, stream: TcpStream) -> Result<(), BoxError> {
+        let mut first = [0];
+        // Browsers open connections in advance. They must not delay the end.
+        tokio::select! {
+            peeked = stream.stream.peek(&mut first) => { peeked?; }
+            () = self.accept.scope.cancelled() => return Ok(()),
+        }
+        if first == [socks::VERSION] {
+            self.accept.identify(&stream);
+            self.socks.serve(stream).await
+        } else {
+            self.accept.serve(stream).await
+        }
     }
 }
 

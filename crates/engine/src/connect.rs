@@ -19,23 +19,24 @@ use rama::{
         ConnectorTargetInputExt,
         address::{Domain, Ipv6AddrWithOptZone},
         client::{
-            ConnectionError, ConnectionErrorKind, ConnectorService, ConnectorTarget,
-            EstablishedClientConnection,
+            ConnectRequest, ConnectionError, ConnectionErrorKind, ConnectorService,
+            ConnectorTarget, EstablishedClientConnection, EstablishedProxyRoute,
         },
         stream::SocketInfo,
     },
     tcp::{TcpStream, client::service::TcpConnector},
     tls::rustls::client::AutoTlsStream,
 };
-use rustls::{ClientConfig, pki_types::ServerName};
 use tokio::time::timeout;
-use tokio_rustls::{TlsConnector, client::TlsStream};
+use tokio_rustls::client::TlsStream;
 
 use crate::{
     event::{
         ClientId, Event, FlowId, Opened, Recorder, ServerConnection, ServerUse, Target, TlsSession,
     },
+    identity::ServerTls,
     rules::Rules,
+    upstream::{Handed, Upstream, UpstreamProxy},
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -114,6 +115,7 @@ pub(crate) struct Quiet;
 pub(crate) struct Connector {
     pub(crate) recorder: Arc<dyn Recorder>,
     pub(crate) rules: Arc<Rules>,
+    pub(crate) upstream: Arc<Upstream>,
 }
 
 impl Connector {
@@ -133,6 +135,35 @@ impl Connector {
         DnsConnector<TcpConnector, TimedResolver>: ConnectorService<Input, Connection = TcpStream>,
     {
         let started = resolver.started;
+        let target = target(input.connector_target().as_ref());
+        let handed = input.extensions().get_ref::<Handed>().cloned();
+        let upstream = match &handed {
+            Some(Handed(proxy)) => Some(proxy.clone()),
+            None => self.upstream.for_host(&target.host),
+        };
+        if let Some(proxy) = upstream {
+            let host = match resolver.fixed {
+                Some(address) => address.to_string(),
+                None => target.host,
+            };
+            let opening = through(&proxy, &host, target.port, handed.is_some());
+            let (conn, dns) = timeout(CONNECT_TIMEOUT, opening)
+                .await
+                .map_err(|e| ConnectionError::transport(e, ConnectionErrorKind::Timeout))??;
+            if let Some(address) = handed.and_then(|handed| handed.address()) {
+                let route = EstablishedProxyRoute::Forward(address);
+                conn.extensions().insert(route);
+            }
+            let address = conn.extensions().get_ref::<SocketInfo>();
+            let connection = ServerConnection {
+                address: address.map(|info| info.peer_addr().into()),
+                dns,
+                connect: started.elapsed().saturating_sub(dns.unwrap_or_default()),
+                tls: None,
+                proxy: Some(proxy.address()),
+            };
+            return Ok((EstablishedClientConnection { input, conn }, connection));
+        }
         let resolved = resolver.resolved.clone();
         let connector = DnsConnector::with_resolver(TcpConnector::new(), resolver);
         let established = timeout(CONNECT_TIMEOUT, connector.connect(input))
@@ -145,6 +176,7 @@ impl Connector {
             dns,
             connect: started.elapsed().saturating_sub(dns.unwrap_or_default()),
             tls: None,
+            proxy: None,
         };
         Ok((established, connection))
     }
@@ -153,6 +185,43 @@ impl Connector {
         let target = target(input.connector_target().as_ref());
         TimedResolver::new(self.rules.address_of(&target.host))
     }
+}
+
+/// Connect to another proxy, and unless it gets the request itself, through it
+/// to a server. Also tells how long it took to find the proxy's address.
+async fn through(
+    proxy: &UpstreamProxy,
+    host: &str,
+    port: u16,
+    is_handed: bool,
+) -> Result<(TcpStream, Option<Duration>), ConnectionError> {
+    let place: ConnectorTarget = proxy.address().parse().map_err(|_| {
+        let error = io::Error::other(format!("{} is not an address", proxy.address()));
+        ConnectionError::transport(error, ConnectionErrorKind::InvalidInput)
+    })?;
+    let resolver = TimedResolver::new(None);
+    let resolved = resolver.resolved.clone();
+    let request = ConnectRequest::for_target(place, Extensions::new());
+    let connected = DnsConnector::with_resolver(TcpConnector::new(), resolver)
+        .connect(request)
+        .await;
+    let mut conn = match connected {
+        Ok(established) => established.conn,
+        Err(error) => {
+            let kind = error.kind();
+            let text = format!(
+                "cannot reach the proxy {}: {}",
+                proxy.address(),
+                describe(&error)
+            );
+            return Err(ConnectionError::transport(io::Error::other(text), kind));
+        }
+    };
+    if !is_handed {
+        let opened = proxy.open(&mut conn, host, port).await;
+        opened.map_err(|e| ConnectionError::transport(e, ConnectionErrorKind::Rejected))?;
+    }
+    Ok((conn, resolved.get().copied()))
 }
 
 impl<Input> Service<Input> for Connector
@@ -196,8 +265,7 @@ where
 #[derive(Clone)]
 pub(crate) struct RequestConnector {
     pub(crate) connector: Connector,
-    /// Verifies server certificates. ALPN is filled in per connection.
-    pub(crate) client_config: Arc<ClientConfig>,
+    pub(crate) tls: ServerTls,
 }
 
 impl<Input> Service<Input> for RequestConnector
@@ -229,7 +297,7 @@ where
                 }
                 let failed =
                     |e: io::Error| ConnectionError::transport(e, ConnectionErrorKind::Protocol);
-                let handshake = connect_tls(&self.client_config, &host, alpn, conn);
+                let handshake = connect_tls(&self.tls, &host, alpn, conn);
                 let (stream, tls) = timeout(CONNECT_TIMEOUT, handshake)
                     .await
                     .map_err(|e| ConnectionError::transport(e, ConnectionErrorKind::Timeout))?
@@ -264,7 +332,7 @@ pub(crate) fn http_version<E>(stream: &TlsStream<E>) -> TargetHttpVersion {
 
 /// Shake hands with a server.
 pub(crate) async fn connect_tls<E>(
-    config: &ClientConfig,
+    tls: &ServerTls,
     host: &str,
     alpn: Vec<Vec<u8>>,
     stream: E,
@@ -272,12 +340,8 @@ pub(crate) async fn connect_tls<E>(
 where
     E: Io + Unpin,
 {
-    let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
-    let mut config = ClientConfig::clone(config);
-    config.alpn_protocols = alpn;
     let started = Instant::now();
-    let connector = TlsConnector::from(Arc::new(config));
-    let stream = connector.connect(name, stream).await?;
+    let (stream, client_certificate) = tls.connect(host, alpn, stream).await?;
     let session = stream.get_ref().1;
     let tls = TlsSession {
         version: session
@@ -289,6 +353,7 @@ where
             .map(|c| format!("{:?}", c.suite()))
             .unwrap_or_default(),
         handshake: started.elapsed(),
+        client_certificate,
     };
     Ok((stream, tls))
 }

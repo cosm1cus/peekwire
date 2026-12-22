@@ -13,7 +13,10 @@ use rama::{
     },
 };
 
-use crate::event::{BodyOutcome, Direction, Event, FlowId, Recorder};
+use crate::{
+    change::headers,
+    event::{BodyOutcome, Direction, Event, FlowId, Recorder},
+};
 
 /// Passes a body on unchanged and records its content and its end.
 ///
@@ -79,6 +82,13 @@ impl StreamingBody for Tap {
                         id: self.id,
                         direction: self.direction,
                         data: data.clone(),
+                    });
+                }
+                if let Some(trailers) = frame.trailers_ref() {
+                    self.recorder.record(Event::Trailers {
+                        id: self.id,
+                        direction: self.direction,
+                        headers: headers(trailers),
                     });
                 }
                 self.end_if_known();

@@ -9,27 +9,36 @@ mod ca;
 mod capture;
 mod change;
 mod connect;
+mod devices;
 mod event;
 mod held;
 mod hosts;
+mod identity;
 mod local;
 mod pace;
 mod proxy;
 mod rejection;
+mod reverse;
 mod rules;
 mod send;
+mod socks;
 mod tap;
 mod tls;
 mod tunnel;
+mod upstream;
 
 pub use book::RuleBook;
 pub use ca::{CaError, CertAuthority};
+pub use devices::{Device, Devices};
 pub use event::{
-    BodyOutcome, ClientId, Direction, Event, FlowId, Header, Opened, Payload, Recorder,
-    ServerConnection, ServerUse, Side, Target, TlsSession, TlsSide, TunnelReason,
+    BodyOutcome, ClientCertificate, ClientId, Direction, Event, FlowId, Header, Opened, Payload,
+    Recorder, ServerConnection, ServerUse, Side, Target, TlsSession, TlsSide, TunnelReason,
 };
 pub use hosts::HostList;
+pub use identity::{ClientIdentities, ClientIdentity, IdentityError};
 pub use proxy::{ProxyConfig, ProxyHandle, StartError, start};
 pub use rejection::{Rejection, Rejections};
+pub use reverse::Reverse;
 pub use rules::{Decision, Paused, Rules};
 pub use send::{OutgoingRequest, SendError, Sender, Sending};
+pub use upstream::{Upstream, UpstreamKind, UpstreamProxy};
