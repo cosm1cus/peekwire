@@ -114,6 +114,20 @@ async function checkWindow() {
 
 const LIST = "copied-files.txt";
 
+/**
+ * Puts files that arrived in `target/incoming` in their place if they are
+ * different. Written anew, they are newer than any build. With the time of the
+ * edit, cargo would miss one that was made while an earlier check was running.
+ */
+function takeCopy(to) {
+  for (const file of [LIST, ...readFileSync(join(root, LIST), "utf8").split("\n")].filter(Boolean)) {
+    const [content, target] = [readFileSync(join(root, file)), join(to, file)];
+    if (existsSync(target) && readFileSync(target).equals(content)) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+}
+
 /** Deletes files of an earlier copy that are not in this one. */
 function dropOldFiles() {
   const read = (name) => (existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").split("\n") : []);
@@ -139,9 +153,10 @@ async function checkThere(name, remote) {
   pack.stdin.end(list);
   const flags = quick ? " --quick" : "";
   const script = [
-    `mkdir -p ~/peekwire-check`,
+    `mkdir -p ~/peekwire-check/target/incoming`,
     `cd ~/peekwire-check`,
-    `tar -xf -`,
+    `tar -xf - -C target/incoming`,
+    `node target/incoming/scripts/check.mjs --take`,
     `node scripts/check.mjs ${name} --inner${flags}`,
   ].join(" && ");
   const { ok, text, log } = await shell(`${name}: all`, remote(script), { input: pack.stdout });
@@ -149,6 +164,10 @@ async function checkThere(name, remote) {
   if (!ok) failures.push({ name, text, log });
 }
 
+if (args.includes("--take")) {
+  takeCopy(resolve(root, "../.."));
+  process.exit();
+}
 if (inner) dropOldFiles();
 const start = Date.now();
 await Promise.all(
