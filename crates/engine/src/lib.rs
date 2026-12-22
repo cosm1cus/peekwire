@@ -11,6 +11,8 @@ mod connect;
 mod event;
 mod local;
 mod proxy;
+mod rejection;
+mod send;
 mod tap;
 mod tls;
 mod tunnel;
@@ -22,3 +24,5 @@ pub use event::{
     ServerConnection, ServerUse, Target, TlsSession, TlsSide, TunnelReason,
 };
 pub use proxy::{ProxyConfig, ProxyHandle, StartError, start};
+pub use rejection::{Rejection, Rejections};
+pub use send::{OutgoingRequest, SendError, Sender, Sending};

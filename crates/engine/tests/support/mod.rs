@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-use peekwire_engine::{BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, start};
+use peekwire_engine::{
+    BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, Rejections, start,
+};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
@@ -60,6 +62,7 @@ pub struct TestProxy {
     pub handle: ProxyHandle,
     pub ca: Arc<CertAuthority>,
     pub bypass: Arc<BypassList>,
+    pub rejections: Arc<Rejections>,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -71,6 +74,7 @@ impl TestProxy {
         let mut config = ProxyConfig::new(ca.clone());
         config.server_roots = Some(server_roots);
         let bypass = config.bypass.clone();
+        let rejections = config.rejections.clone();
         let handle = start(
             config,
             Arc::new(move |event| sink.lock().unwrap().push(event)),
@@ -81,6 +85,7 @@ impl TestProxy {
             handle,
             ca,
             bypass,
+            rejections,
             events,
         }
     }

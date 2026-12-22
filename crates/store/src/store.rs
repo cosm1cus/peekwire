@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Bound,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -19,6 +19,17 @@ pub struct ClientInfo {
     pub name: String,
     pub pid: u32,
     pub path: Option<PathBuf>,
+}
+
+impl ClientInfo {
+    /// This program itself.
+    pub fn own() -> Self {
+        Self {
+            name: "PeekWire".to_owned(),
+            pid: std::process::id(),
+            path: std::env::current_exe().ok(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +58,8 @@ impl Default for Limits {
 
 /// Clients whose application is remembered for flows still to come.
 const MAX_CLIENTS: usize = 20_000;
+/// How far back to look for a flow that just began.
+const MAX_LOOK_BACK: usize = 10_000;
 
 /// What happened since an earlier look.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -80,6 +93,8 @@ struct State {
     clients: BTreeMap<u64, Arc<ClientInfo>>,
     /// Flows seen before their application was known.
     waiting: HashMap<u64, Vec<u64>>,
+    /// Connections made by this program for the user.
+    own: BTreeSet<u64>,
 }
 
 /// Records traffic in memory and never exceeds its limits for long.
@@ -129,6 +144,28 @@ impl Store {
     /// Read one flow. Keep `read` short: the proxy waits for it.
     pub fn read<T>(&self, id: u64, read: impl FnOnce(&Flow) -> T) -> Option<T> {
         self.lock().flows.get(&id).map(read)
+    }
+
+    /// The ids of all flows, oldest first.
+    pub fn ids(&self) -> Vec<u64> {
+        self.lock().flows.keys().copied().collect()
+    }
+
+    /// The first flow of a connection.
+    pub fn flow_of(&self, client: ClientId) -> Option<u64> {
+        let state = self.lock();
+        let mut newest = state.flows.values().rev().take(MAX_LOOK_BACK);
+        newest
+            .find(|flow| flow.client == Some(client))
+            .map(|flow| flow.id.0)
+    }
+
+    /// Add a flow that was not recorded here, even while paused.
+    pub fn add(&self, flow: Flow) {
+        let mut state = self.lock();
+        state.content += flow.content_size();
+        state.list(flow);
+        state.enforce(&self.limits);
     }
 
     pub fn len(&self) -> usize {
@@ -181,7 +218,15 @@ impl Store {
     fn apply(&self, event: Event) {
         let mut state = self.lock();
         match event {
-            Event::ClientConnected { .. } => return,
+            Event::ClientConnected { client, own, .. } => {
+                if own {
+                    state.own.insert(client.0);
+                    let info = Arc::new(ClientInfo::own());
+                    state.clients.insert(client.0, info);
+                }
+                return;
+            }
+            Event::HostRejected { .. } => return,
             Event::Request {
                 id,
                 client,
@@ -287,10 +332,11 @@ impl Store {
                 id,
                 client,
                 target,
+                reason,
                 server,
-                ..
             } => {
                 let mut flow = Flow::new(id, FlowKind::Tunnel, "CONNECT", address(&target));
+                flow.tunnel = Some(reason);
                 flow.server = server.map(|connection| ServerUse {
                     connection,
                     opened: Opened::Before,
@@ -333,7 +379,9 @@ fn failed(id: FlowId, kind: FlowKind, target: &Target, error: String, elapsed: D
 
 impl State {
     fn insert(&mut self, mut flow: Flow, client: Option<ClientId>) {
-        if self.paused {
+        let own = client.is_some_and(|client| self.own.remove(&client.0));
+        // Whoever sends a request wants to see what came of it.
+        if self.paused && !own {
             return;
         }
         let id = flow.id.0;
@@ -344,6 +392,11 @@ impl State {
                 self.waiting.entry(client).or_default().push(id);
             }
         }
+        self.list(flow);
+    }
+
+    fn list(&mut self, mut flow: Flow) {
+        let id = flow.id.0;
         self.revision += 1;
         flow.revision = self.revision;
         self.by_revision.insert(self.revision, id);

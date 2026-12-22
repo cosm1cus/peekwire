@@ -1,8 +1,8 @@
 use std::io::Read;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyState {
     /// Nothing has ended the body yet.
@@ -22,6 +22,10 @@ pub struct Body {
     pub state: BodyState,
     /// The content was removed later to free memory.
     pub evicted: bool,
+    /// `Content-Encoding` was already undone, as in every HAR file.
+    pub decoded: bool,
+    /// The file this came from did not hold everything.
+    pub missing: bool,
 }
 
 impl Body {
@@ -31,7 +35,7 @@ impl Body {
 
     /// Whether some of the content was not kept.
     pub fn is_partial(&self) -> bool {
-        self.data.len() as u64 != self.size
+        self.evicted || self.missing || (!self.decoded && self.data.len() as u64 != self.size)
     }
 
     /// Returns how many bytes were kept.

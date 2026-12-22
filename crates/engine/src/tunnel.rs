@@ -14,6 +14,8 @@ use crate::{
     bypass::BypassList,
     connect::{ServerSide, client, target},
     event::{Event, FlowId, Recorder, TunnelReason},
+    rejection::Rejections,
+    send::is_own,
 };
 
 /// Passes bytes on and records only that it happened.
@@ -62,6 +64,7 @@ where
 #[derive(Clone)]
 pub(crate) struct TunnelEntry<S> {
     pub(crate) bypass: Arc<BypassList>,
+    pub(crate) rejections: Arc<Rejections>,
     pub(crate) forward: Forward,
     pub(crate) inner: S,
 }
@@ -83,8 +86,20 @@ where
         let host = ingress
             .get_ref::<ConnectorTarget>()
             .map(|target| target.host().to_string());
-        if host.is_some_and(|host| self.bypass.contains(&host)) {
-            if let Err(error) = self.forward.serve(bridge).await {
+        // Our own requests accept our certificate everywhere.
+        let reason = match host.filter(|_| !is_own(&bridge.ingress)) {
+            Some(host) if self.bypass.contains(&host) => Some(TunnelReason::Bypassed),
+            Some(host) if self.rejections.contains(client(ingress), &host).await => {
+                Some(TunnelReason::Rejected)
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            let forward = Forward {
+                reason,
+                ..self.forward.clone()
+            };
+            if let Err(error) = forward.serve(bridge).await {
                 tracing::debug!(%error, "bypassed tunnel ended");
             }
             return Ok(());

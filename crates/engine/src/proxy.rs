@@ -38,6 +38,8 @@ use crate::{
     connect::{Client, Connector},
     event::{ClientId, Event, Recorder, TunnelReason},
     local::LocalPageLayer,
+    rejection::Rejections,
+    send::{Own, OwnConnections, Sender},
     tls::TlsIntercept,
     tunnel::{Forward, TunnelEntry},
 };
@@ -49,6 +51,7 @@ pub struct ProxyConfig {
     pub listen: SocketAddr,
     pub ca: Arc<CertAuthority>,
     pub bypass: Arc<BypassList>,
+    pub rejections: Arc<Rejections>,
     /// Trust only these roots for server certificates instead of the operating system's.
     pub server_roots: Option<Vec<CertificateDer<'static>>>,
 }
@@ -60,6 +63,7 @@ impl ProxyConfig {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ca,
             bypass: Arc::default(),
+            rejections: Arc::default(),
             server_roots: None,
         }
     }
@@ -79,11 +83,17 @@ pub enum StartError {
 pub struct ProxyHandle {
     addr: SocketAddr,
     scope: Option<Scope>,
+    sender: Sender,
 }
 
 impl ProxyHandle {
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Makes requests of our own through this proxy.
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
     }
 
     /// Stop accepting connections and wait briefly for open ones to finish.
@@ -130,6 +140,7 @@ pub async fn start(
             &weak,
             config.ca.clone(),
             config.bypass,
+            config.rejections,
             client_config,
             recorder.clone(),
         ),
@@ -145,24 +156,32 @@ pub async fn start(
         .build_client();
     let http = HttpServer::auto(weak.clone()).service(Arc::new(
         (
-            UpgradeLayer::new(weak, MethodMatcher::CONNECT, connect),
+            UpgradeLayer::new(weak.clone(), MethodMatcher::CONNECT, connect),
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
             MapResponseBodyLayer::new_boxed_streaming_body(),
-            LocalPageLayer(config.ca),
+            LocalPageLayer(config.ca.clone()),
             CaptureLayer(recorder.clone()),
             RemoveRequestHeaderLayer::hop_by_hop(),
             RemoveResponseHeaderLayer::hop_by_hop(),
         )
             .into_layer(plain_client),
     ));
+    let own = OwnConnections::default();
     scope.spawn_task(listener.serve(Accept {
         recorder,
+        own: own.clone(),
         inner: http,
     }));
 
     Ok(ProxyHandle {
         addr,
         scope: Some(scope),
+        sender: Sender {
+            proxy: addr,
+            ca: config.ca,
+            own,
+            scope: weak,
+        },
     })
 }
 
@@ -170,6 +189,7 @@ pub async fn start(
 #[derive(Clone)]
 struct Accept<S> {
     recorder: Arc<dyn Recorder>,
+    own: OwnConnections,
     inner: S,
 }
 
@@ -178,12 +198,21 @@ impl<S: Service<TcpStream>> Service<TcpStream> for Accept<S> {
     type Error = S::Error;
 
     async fn serve(&self, stream: TcpStream) -> Result<S::Output, S::Error> {
-        let client = ClientId::next();
+        let addr: Option<SocketAddr> = stream
+            .extensions()
+            .get_ref::<SocketInfo>()
+            .map(|info| info.peer_addr().into());
+        let own = addr.and_then(|addr| self.own.take(addr));
+        let client = own.unwrap_or_else(ClientId::next);
         stream.extensions().insert(Client(client));
-        if let Some(info) = stream.extensions().get_ref::<SocketInfo>() {
+        if own.is_some() {
+            stream.extensions().insert(Own);
+        }
+        if let Some(addr) = addr {
             self.recorder.record(Event::ClientConnected {
                 client,
-                addr: info.peer_addr().into(),
+                addr,
+                own: own.is_some(),
             });
         }
         self.inner.serve(stream).await
@@ -213,6 +242,7 @@ fn tunnel<I, E>(
     scope: &WeakScope,
     ca: Arc<CertAuthority>,
     bypass: Arc<BypassList>,
+    rejections: Arc<Rejections>,
     client_config: Arc<ClientConfig>,
     recorder: Arc<dyn Recorder>,
 ) -> impl Service<BridgeIo<I, E>, Output = (), Error = Infallible> + Clone
@@ -241,11 +271,13 @@ where
     let tls = TlsIntercept {
         ca,
         client_config,
+        rejections: rejections.clone(),
         recorder,
         inner: http.clone(),
     };
     Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
         bypass,
+        rejections,
         forward: bypassed,
         inner: TlsPeekRouter::new(tls).with_fallback(http),
     }))

@@ -18,14 +18,15 @@ pub struct FlowId(pub u64);
 pub struct ClientId(pub u64);
 
 impl ClientId {
-    pub(crate) fn next() -> Self {
+    pub fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
 
 impl FlowId {
-    pub(crate) fn next() -> Self {
+    /// Also for flows that did not come from the proxy, such as those in a file.
+    pub fn next() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
@@ -115,6 +116,8 @@ pub struct ServerUse {
 pub enum TunnelReason {
     /// The host is on the list of hosts that are not intercepted.
     Bypassed,
+    /// The application kept rejecting our certificate for this host.
+    Rejected,
     /// The content is not HTTP.
     NotHttp,
 }
@@ -126,6 +129,8 @@ pub enum Event {
     ClientConnected {
         client: ClientId,
         addr: SocketAddr,
+        /// Made by a [`Sender`](crate::Sender), not by an application.
+        own: bool,
     },
     Request {
         id: FlowId,
@@ -198,6 +203,12 @@ pub enum Event {
         id: FlowId,
         to_server: u64,
         to_client: u64,
+    },
+    /// From now on, connections of this application to this host are passed on
+    /// untouched. See [`Rejections`](crate::Rejections).
+    HostRejected {
+        host: String,
+        app: Option<String>,
     },
 }
 

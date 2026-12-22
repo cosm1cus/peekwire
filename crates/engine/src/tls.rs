@@ -1,5 +1,6 @@
 use std::{
     fmt::Display,
+    io,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,6 +24,8 @@ use crate::{
     capture::Intercepted,
     connect::{ServerSide, client, target},
     event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSession, TlsSide},
+    rejection::{Rejection, Rejections},
+    send::is_own,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,6 +39,7 @@ pub(crate) struct TlsIntercept<S> {
     pub(crate) ca: Arc<CertAuthority>,
     /// Verifies server certificates. ALPN is filled in per connection.
     pub(crate) client_config: Arc<ClientConfig>,
+    pub(crate) rejections: Arc<Rejections>,
     pub(crate) recorder: Arc<dyn Recorder>,
     pub(crate) inner: S,
 }
@@ -45,6 +49,8 @@ struct Failure {
     host: Option<String>,
     side: TlsSide,
     error: String,
+    /// What the client answered to our certificate.
+    answer: Option<io::Error>,
 }
 
 impl Failure {
@@ -53,6 +59,7 @@ impl Failure {
             host: host.into(),
             side,
             error: error.to_string(),
+            answer: None,
         }
     }
 }
@@ -125,7 +132,11 @@ impl<S> TlsIntercept<S> {
         let client_side = start
             .into_stream(Arc::new(server_config))
             .await
-            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
+            .map_err(|e| {
+                let mut failure = Failure::new(host.clone(), TlsSide::Client, &e);
+                failure.answer = Some(e);
+                failure
+            })?;
 
         let egress = client::TlsStream::new(server_side);
         egress
@@ -160,25 +171,42 @@ where
 
     async fn serve(&self, Bridge { ingress, egress }: Bridge<I, E>) -> Result<(), S::Error> {
         let client = client(ingress.extensions());
+        let own = is_own(&ingress);
         let target = target(ingress.extensions().get_ref());
         let started = Instant::now();
         let result = timeout(HANDSHAKE_TIMEOUT, self.handshake(ingress, egress))
             .await
             .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
         match result {
-            Ok(bridge) => self.inner.serve(bridge).await,
-            Err(Failure { host, side, error }) => {
+            Ok(bridge) => {
+                if !own {
+                    self.rejections.succeeded(client, &target.host).await;
+                }
+                self.inner.serve(bridge).await
+            }
+            Err(Failure {
+                host,
+                side,
+                error,
+                answer,
+            }) => {
                 self.recorder.record(Event::TlsFailed {
                     id: FlowId::next(),
                     client,
                     target: Target {
-                        host: host.unwrap_or(target.host),
+                        host: host.unwrap_or_else(|| target.host.clone()),
                         port: target.port,
                     },
                     side,
                     error,
                     elapsed: started.elapsed(),
                 });
+                if let Some(answer) = answer.filter(|_| !own)
+                    && let Some(Rejection { host, app }) =
+                        self.rejections.failed(client, &target.host, &answer).await
+                {
+                    self.recorder.record(Event::HostRejected { host, app });
+                }
                 Ok(())
             }
         }

@@ -18,7 +18,7 @@ async fn browser_traffic_is_recorded() {
     let (clients, new_clients) = std::sync::mpsc::channel();
     let sink = store.clone();
     let recorder = move |event: Event| {
-        if let Event::ClientConnected { client, addr } = event {
+        if let Event::ClientConnected { client, addr, .. } = event {
             let _ = clients.send((client, addr));
         }
         sink.record(event);

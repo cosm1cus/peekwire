@@ -4,15 +4,17 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use peekwire_engine::{ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse};
-use serde::Serialize;
+use peekwire_engine::{
+    ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse, TunnelReason,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    body::{Body, BodyState},
+    body::{Body, BodyState, DecodeError, decode},
     store::ClientInfo,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FlowKind {
     Http,
@@ -71,7 +73,7 @@ impl Timing {
 
 /// Where the time of an exchange went. A phase is `None` if it did not happen
 /// or has not ended yet.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Phases {
     pub dns: Option<Duration>,
     pub connect: Option<Duration>,
@@ -99,6 +101,43 @@ impl Message {
     }
 }
 
+/// The recorded bytes of a body, not decoded yet.
+pub struct RawContent {
+    data: Vec<u8>,
+    encoding: String,
+}
+
+/// What the end of a [`Content`] means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentNote {
+    Whole,
+    /// Cut at the limit that was asked for.
+    Cut,
+    /// Decoded up to a damaged place.
+    Damaged,
+    /// Not decoded, because the encoding is unknown.
+    Encoded,
+}
+
+#[derive(Debug, Clone)]
+pub struct Content {
+    pub data: Vec<u8>,
+    pub note: ContentNote,
+}
+
+impl RawContent {
+    pub fn decode(self, limit: usize) -> Content {
+        let (note, mut data) = match decode(&self.data, &self.encoding, limit) {
+            Ok(decoded) if decoded.truncated => (ContentNote::Cut, decoded.data),
+            Ok(decoded) => (ContentNote::Whole, decoded.data),
+            Err(DecodeError::Damaged(partial)) => (ContentNote::Damaged, partial),
+            Err(DecodeError::UnknownEncoding(_)) => (ContentNote::Encoded, self.data),
+        };
+        data.truncate(limit);
+        Content { data, note }
+    }
+}
+
 /// One row of the traffic list: an exchange, a tunnel or a failed connection.
 #[derive(Debug, Clone)]
 pub struct Flow {
@@ -120,8 +159,14 @@ pub struct Flow {
     /// Messages removed later to free memory.
     pub messages_evicted: u64,
     pub error: Option<String>,
+    /// Why a tunnel was not looked into.
+    pub tunnel: Option<TunnelReason>,
     pub server: Option<ServerUse>,
     pub timing: Timing,
+    /// Known from a file instead of being measured.
+    pub(crate) known_phases: Option<Phases>,
+    /// The file this was opened from.
+    pub source: Option<Arc<str>>,
     pub(crate) revision: u64,
 }
 
@@ -145,8 +190,11 @@ impl Flow {
             messages: VecDeque::new(),
             messages_evicted: 0,
             error: None,
+            tunnel: None,
             server: None,
             timing: Timing::start(),
+            known_phases: None,
+            source: None,
             revision: 0,
         }
     }
@@ -167,10 +215,14 @@ impl Flow {
             started: self.timing.started_ms(),
             duration: self.timing.finished.map(|d| d.as_secs_f64() * 1000.0),
             error: self.error.clone(),
+            source: self.source.clone(),
         }
     }
 
     pub fn phases(&self) -> Phases {
+        if let Some(phases) = self.known_phases {
+            return phases;
+        }
         let mut phases = Phases::default();
         let mut opening = Duration::ZERO;
         if let Some(server) = &self.server
@@ -196,8 +248,39 @@ impl Flow {
         phases
     }
 
+    pub fn headers(&self, direction: Direction) -> &[Header] {
+        match direction {
+            Direction::ToServer => &self.request_headers,
+            Direction::ToClient => &self.response_headers,
+        }
+    }
+
+    pub fn body(&self, direction: Direction) -> &Body {
+        match direction {
+            Direction::ToServer => &self.request_body,
+            Direction::ToClient => &self.response_body,
+        }
+    }
+
+    /// What is needed to decode a body, to do it after [`Store::read`].
+    ///
+    /// [`Store::read`]: crate::Store::read
+    pub fn raw_content(&self, direction: Direction) -> RawContent {
+        let body = self.body(direction);
+        let encoding: Vec<_> = self
+            .headers(direction)
+            .iter()
+            .filter(|h| !body.decoded && h.name.eq_ignore_ascii_case("content-encoding"))
+            .map(|h| String::from_utf8_lossy(&h.value))
+            .collect();
+        RawContent {
+            data: body.data.clone(),
+            encoding: encoding.join(","),
+        }
+    }
+
     /// The media type of the response, without parameters.
-    fn mime(&self) -> Option<String> {
+    pub fn mime(&self) -> Option<String> {
         let value = header(&self.response_headers, "content-type")?;
         let mime = value.split(';').next().unwrap_or_default().trim();
         Some(mime.to_ascii_lowercase())
@@ -268,7 +351,7 @@ pub(crate) fn message_cost(message: &Message) -> usize {
     size_of::<Message>() + message.size()
 }
 
-pub(crate) fn header<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
+pub fn header<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case(name))
@@ -307,6 +390,7 @@ pub struct Summary {
     /// Milliseconds, once finished.
     pub duration: Option<f64>,
     pub error: Option<String>,
+    pub source: Option<Arc<str>>,
 }
 
 #[cfg(test)]

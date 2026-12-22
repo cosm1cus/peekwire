@@ -28,7 +28,7 @@ tracing = "0.1"
 # share no HTTP code with the engine.
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 tokio = { version = "1", features = ["io-util"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 

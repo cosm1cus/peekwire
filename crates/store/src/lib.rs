@@ -4,9 +4,18 @@
 //! budget. Lists use the small [`Summary`]; bodies are read one at a time.
 
 mod body;
+mod curl;
 mod flow;
+mod har;
+mod saved;
+pub mod secret;
 mod store;
 
 pub use body::{Body, BodyState, DecodeError, Decoded, decode};
-pub use flow::{Flow, FlowKind, Message, Phases, Summary, Timing};
+pub use curl::{Shell, curl};
+pub use flow::{
+    Content, ContentNote, Flow, FlowKind, Message, Phases, RawContent, Summary, Timing, header,
+};
+pub use har::{read_har, write_har};
+pub use saved::{FileError, is_session, read_session, write_session};
 pub use store::{Changes, ClientInfo, Limits, Store};

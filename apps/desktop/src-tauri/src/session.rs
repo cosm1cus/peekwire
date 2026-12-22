@@ -85,7 +85,12 @@ impl Session {
         let (clients, new_clients) = mpsc::channel();
         let store = self.store.clone();
         let recorder = move |event: Event| {
-            if let Event::ClientConnected { client, addr } = event {
+            if let Event::ClientConnected {
+                client,
+                addr,
+                own: false,
+            } = event
+            {
                 let _ = clients.send((client, addr));
             }
             store.record(event);
