@@ -135,8 +135,9 @@ const tauri: Backend = {
 
 /** In a browser, during development, invented traffic takes the place of the real one. */
 export async function connect(): Promise<Backend> {
-  if (import.meta.env.DEV && !isTauri()) {
-    return (await import("./demo")).demo(new URLSearchParams(location.search));
+  const params = new URLSearchParams(location.search);
+  if (import.meta.env.DEV && (!isTauri() || params.has("demo"))) {
+    return (await import("./demo")).demo(params);
   }
   return tauri;
 }

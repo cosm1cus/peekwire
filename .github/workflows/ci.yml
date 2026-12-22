@@ -46,7 +46,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb imagemagick
+            xvfb imagemagick webkit2gtk-driver
       # The desktop crate embeds the built window, so this comes first.
       - name: Window
         working-directory: apps/desktop
@@ -66,6 +66,13 @@ jobs:
       - name: Open the app and send a request through it
         shell: bash
         run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh
+      - name: 100,000 rows in WebKitGTK
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          PEEKWIRE_DATA_DIR: ${{ runner.temp }}/table
+        run: |
+          npm --prefix apps/desktop run dev &
+          xvfb-run -s "-screen 0 1400x900x24" node .github/webkit-table.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
