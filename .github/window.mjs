@@ -2,11 +2,12 @@
 // edits one, saves and opens files, and asks for traffic like an AI client.
 // node window.mjs <app> <folder for its data> [--ci] [--stay]
 // --ci also uses the clipboard and trusts a certificate, so run it only there.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
 
 const [app, folder, ...flags] = process.argv.slice(2);
@@ -199,7 +200,9 @@ try {
     const before = seen.length;
     writeFileSync(join(data, "copied.ps1"), command);
     for (const shell of ["powershell", "pwsh"]) {
-      execFileSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(data, "copied.ps1")]);
+      const options = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(data, "copied.ps1")];
+      // Not in sync, because the shop has to answer meanwhile.
+      await promisify(execFile)(shell, options, { timeout: 30_000 });
     }
     check("the copied command works", seen.length === before + 2 && seen.at(-1)[2] === '{"quantity":2}', command);
   }

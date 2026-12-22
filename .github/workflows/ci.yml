@@ -84,6 +84,7 @@ jobs:
         run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh target/debug/peekwire
       - name: Use the window like a person
         if: matrix.os == 'windows-latest'
+        timeout-minutes: 5
         # Runners are administrators, for whom WebView2 ignores its environment variables.
         run: |
           $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
