@@ -13,6 +13,8 @@
 - Reverse proxy: ports that stand in for a server.
 - Client certificates for servers that ask for them.
 - AI clients see operations, gRPC messages and trailers, without secrets.
+- Fixed: on Windows, the system proxy stayed on if PeekWire was ended together with the program it was
+  started from, such as a terminal or an editor that was updated.
 
 ## 0.2.0 (2026-12-22)
 
