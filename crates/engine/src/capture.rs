@@ -14,7 +14,10 @@ use rama::{
     },
 };
 
-use crate::event::{BodyOutcome, Direction, Event, FlowId, Header, Payload, Recorder};
+use crate::{
+    connect::{ServerSide, ServerSlot, client},
+    event::{BodyOutcome, Direction, Event, FlowId, Header, Payload, Recorder},
+};
 
 /// Ties later WebSocket messages to the request that opened the socket.
 #[derive(Debug, Clone, Copy, Extension)]
@@ -69,7 +72,7 @@ pub(crate) struct Capture<S> {
 impl<S> Service<Request> for Capture<S>
 where
     S: Service<Request, Output = Response>,
-    S::Error: std::fmt::Debug,
+    S::Error: std::fmt::Display,
 {
     type Output = Response;
     type Error = S::Error;
@@ -77,8 +80,16 @@ where
     async fn serve(&self, req: Request) -> Result<Response, S::Error> {
         let id = FlowId::next();
         tag_upgrade(req.extensions(), id);
+        // Inside a tunnel the server connection is already open.
+        let server = req.extensions().get_ref::<ServerSide>();
+        let mut server_use = server.map(ServerSide::start_use);
+        let slot = ServerSlot::default();
+        if server.is_none() {
+            req.extensions().insert(slot.clone());
+        }
         self.recorder.record(Event::Request {
             id,
+            client: client(req.extensions()),
             method: req.method().to_string(),
             uri: absolute_uri(&req),
             version: format!("{:?}", req.version()),
@@ -86,7 +97,11 @@ where
         });
         let req = req.map(|body| self.tap(body, id, Direction::ToServer));
 
-        match self.inner.serve(req).await {
+        let result = self.inner.serve(req).await;
+        if server_use.is_none() {
+            server_use = slot.0.get().map(ServerSide::start_use);
+        }
+        match result {
             Ok(res) => {
                 tag_upgrade(res.extensions(), id);
                 self.recorder.record(Event::Response {
@@ -94,13 +109,15 @@ where
                     status: res.status().as_u16(),
                     version: format!("{:?}", res.version()),
                     headers: headers(res.headers()),
+                    server: server_use,
                 });
                 Ok(res.map(|body| self.tap(body, id, Direction::ToClient)))
             }
             Err(error) => {
                 self.recorder.record(Event::Failed {
                     id,
-                    error: format!("{error:?}"),
+                    error: format!("{error:#}"),
+                    server: server_use,
                 });
                 Err(error)
             }

@@ -34,6 +34,7 @@ fn print(event: Event) {
             uri,
             version,
             headers,
+            ..
         } => println!(
             "#{} -> {method} {uri} {version}, {} headers",
             id.0,
@@ -44,6 +45,7 @@ fn print(event: Event) {
             status,
             version,
             headers,
+            ..
         } => println!("#{} <- {status} {version}, {} headers", id.0, headers.len()),
         Event::BodyChunk {
             id,

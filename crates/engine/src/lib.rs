@@ -4,12 +4,20 @@
 //! interception on rustls and turns the traffic into [`Event`]s. No rama type
 //! appears in the public API, so the backend can be replaced.
 
+mod bypass;
 mod ca;
 mod capture;
+mod connect;
 mod event;
+mod local;
 mod proxy;
 mod tls;
+mod tunnel;
 
+pub use bypass::BypassList;
 pub use ca::{CaError, CertAuthority};
-pub use event::{BodyOutcome, Direction, Event, FlowId, Header, Payload, Recorder, TlsSide};
+pub use event::{
+    BodyOutcome, ClientId, Direction, Event, FlowId, Header, Payload, Recorder, ServerConnection,
+    ServerUse, Target, TlsSession, TlsSide, TunnelReason,
+};
 pub use proxy::{ProxyConfig, ProxyHandle, StartError, start};

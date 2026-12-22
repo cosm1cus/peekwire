@@ -1,4 +1,8 @@
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{
+    fmt::Display,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use rama::{
     Service,
@@ -17,7 +21,8 @@ use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 use crate::{
     ca::CertAuthority,
     capture::Intercepted,
-    event::{Event, Recorder, TlsSide},
+    connect::{ServerSide, client, target},
+    event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSession, TlsSide},
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,15 +41,16 @@ pub(crate) struct TlsIntercept<S> {
 }
 
 struct Failure {
-    host: String,
+    /// The name the client asked for, if it got that far.
+    host: Option<String>,
     side: TlsSide,
     error: String,
 }
 
 impl Failure {
-    fn new(host: &str, side: TlsSide, error: impl Display) -> Self {
+    fn new(host: impl Into<Option<String>>, side: TlsSide, error: impl Display) -> Self {
         Self {
-            host: host.to_owned(),
+            host: host.into(),
             side,
             error: error.to_string(),
         }
@@ -66,13 +72,13 @@ impl<S> TlsIntercept<S> {
             .map(|target| target.host().to_string());
         let start = LazyConfigAcceptor::new(Acceptor::default(), ingress)
             .await
-            .map_err(|e| Failure::new(fallback.as_deref().unwrap_or("?"), TlsSide::Client, e))?;
+            .map_err(|e| Failure::new(None, TlsSide::Client, e))?;
         let hello = start.client_hello();
         let host = hello
             .server_name()
             .map(str::to_owned)
             .or(fallback)
-            .ok_or_else(|| Failure::new("?", TlsSide::Client, "no server name"))?;
+            .ok_or_else(|| Failure::new(None, TlsSide::Client, "no server name"))?;
         // Offer the server what the client offered, minus protocols we cannot relay.
         let offered: Vec<Vec<u8>> = hello
             .alpn()
@@ -83,30 +89,43 @@ impl<S> TlsIntercept<S> {
             .collect();
 
         let name = ServerName::try_from(host.clone())
-            .map_err(|e| Failure::new(&host, TlsSide::Client, e))?;
+            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
         let mut client_config = ClientConfig::clone(&self.client_config);
         client_config.alpn_protocols = offered;
+        let started = Instant::now();
         let server_side = TlsConnector::from(Arc::new(client_config))
             .connect(name, egress)
             .await
-            .map_err(|e| Failure::new(&host, TlsSide::Server, e))?;
-        let selected = server_side.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+            .map_err(|e| Failure::new(host.clone(), TlsSide::Server, e))?;
+        let session = server_side.get_ref().1;
+        let selected = session.alpn_protocol().map(<[u8]>::to_vec);
+        let tls = TlsSession {
+            version: session
+                .protocol_version()
+                .map(|v| v.as_str().unwrap_or("?").replace('_', "."))
+                .unwrap_or_default(),
+            cipher: session
+                .negotiated_cipher_suite()
+                .map(|c| format!("{:?}", c.suite()))
+                .unwrap_or_default(),
+            handshake: started.elapsed(),
+        };
 
         let leaf = self
             .ca
             .leaf_for(&host)
-            .map_err(|e| Failure::new(&host, TlsSide::Client, e))?;
+            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
         let mut server_config =
             ServerConfig::builder_with_provider(self.client_config.crypto_provider().clone())
                 .with_safe_default_protocol_versions()
-                .map_err(|e| Failure::new(&host, TlsSide::Client, e))?
+                .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(SingleCertAndKey::from(leaf)));
         server_config.alpn_protocols = selected.iter().cloned().collect();
         let client_side = start
             .into_stream(Arc::new(server_config))
             .await
-            .map_err(|e| Failure::new(&host, TlsSide::Client, e))?;
+            .map_err(|e| Failure::new(host.clone(), TlsSide::Client, e))?;
 
         let egress = client::TlsStream::new(server_side);
         egress
@@ -117,6 +136,15 @@ impl<S> TlsIntercept<S> {
             }));
         let ingress = server::TlsStream::new(client_side);
         ingress.extensions().insert(Intercepted);
+        let connection = ingress.extensions().get_ref::<ServerSide>().map(|side| {
+            ServerSide::new(ServerConnection {
+                tls: Some(tls),
+                ..ServerConnection::clone(&side.connection)
+            })
+        });
+        if let Some(connection) = connection {
+            ingress.extensions().insert(connection);
+        }
         Ok(Bridge::io(ingress, egress))
     }
 }
@@ -131,13 +159,24 @@ where
     type Error = S::Error;
 
     async fn serve(&self, Bridge { ingress, egress }: Bridge<I, E>) -> Result<(), S::Error> {
+        let client = client(ingress.extensions());
+        let target = target(ingress.extensions().get_ref());
         let result = timeout(HANDSHAKE_TIMEOUT, self.handshake(ingress, egress))
             .await
-            .unwrap_or_else(|e| Err(Failure::new("?", TlsSide::Client, e)));
+            .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
         match result {
             Ok(bridge) => self.inner.serve(bridge).await,
             Err(Failure { host, side, error }) => {
-                self.recorder.record(Event::TlsFailed { host, side, error });
+                self.recorder.record(Event::TlsFailed {
+                    id: FlowId::next(),
+                    client,
+                    target: Target {
+                        host: host.unwrap_or(target.host),
+                        port: target.port,
+                    },
+                    side,
+                    error,
+                });
                 Ok(())
             }
         }

@@ -11,6 +11,7 @@ publish.workspace = true
 # TLS crypto. The prebuilt objects make NASM unnecessary on Windows.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 bytes = "1"
+futures-util = "0.3"
 # Pinned: rama breaks its API between minor releases.
 rama = { version = "=0.5.0", default-features = false, features = ["std", "http-full", "rustls", "ring", "tcp", "dns"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
@@ -25,7 +26,6 @@ tracing = "0.1"
 [dev-dependencies]
 # The tests use hyper and tungstenite on purpose: a client and an origin that
 # share no HTTP code with the engine.
-futures-util = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

@@ -7,7 +7,6 @@ use std::{
 
 use rama::{
     Layer, Service,
-    dns::client::DnsConnector,
     error::BoxError,
     extensions::ExtensionsRef,
     graceful::{Cause, Scope, WeakScope},
@@ -26,28 +25,32 @@ use rama::{
         },
     },
     io::{BridgeIo, Io},
-    layer::{ArcLayer, ConsumeErrLayer, MapOutputLayer, TimeoutLayer},
-    net::{http::server::HttpPeekRouter, proxy::IoForwardService},
-    tcp::{client::service::TcpConnector, server::TcpListener},
+    layer::{ArcLayer, ConsumeErrLayer},
+    net::{http::server::HttpPeekRouter, proxy::IoForwardService, stream::SocketInfo},
+    tcp::{TcpStream, server::TcpListener},
     tls::server::TlsPeekRouter,
 };
 use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs, pki_types::CertificateDer};
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::{
+    bypass::BypassList,
     ca::CertAuthority,
     capture::{CaptureLayer, CaptureWebSocket},
-    event::Recorder,
+    connect::{Client, Connector},
+    event::{ClientId, Event, Recorder, TunnelReason},
+    local::LocalPageLayer,
     tls::TlsIntercept,
+    tunnel::{Forward, TunnelEntry},
 };
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 pub struct ProxyConfig {
     /// Keep this on loopback unless the user explicitly allows other devices.
     pub listen: SocketAddr,
     pub ca: Arc<CertAuthority>,
+    pub bypass: Arc<BypassList>,
     /// Trust only these roots for server certificates instead of the operating system's.
     pub server_roots: Option<Vec<CertificateDer<'static>>>,
 }
@@ -58,6 +61,7 @@ impl ProxyConfig {
         Self {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             ca,
+            bypass: Arc::default(),
             server_roots: None,
         }
     }
@@ -119,14 +123,23 @@ pub async fn start(
         })?;
     let addr = listener.local_addr()?;
 
+    let connector = Connector {
+        recorder: recorder.clone(),
+    };
     let connect = EagerHttpProxyConnector::new(
-        TimeoutLayer::new(CONNECT_TIMEOUT).into_layer(DnsConnector::new(TcpConnector::new())),
-        tunnel(&weak, config.ca, client_config, recorder.clone()),
+        connector.clone(),
+        tunnel(
+            &weak,
+            config.ca.clone(),
+            config.bypass,
+            client_config,
+            recorder.clone(),
+        ),
     );
     // Requests for http:// URLs arrive whole instead of through a tunnel.
     let plain_client = EasyHttpWebClient::connector_builder(weak.clone())
-        .with_default_tcp_connector()
-        .with_default_dns_connector()
+        .with_custom_tcp_connector(connector)
+        .without_dns_connector()
         .without_proxy_support()
         .without_tls_support()
         .with_default_http_connector()
@@ -137,18 +150,46 @@ pub async fn start(
             UpgradeLayer::new(weak, MethodMatcher::CONNECT, connect),
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
             MapResponseBodyLayer::new_boxed_streaming_body(),
-            CaptureLayer(recorder),
+            LocalPageLayer(config.ca),
+            CaptureLayer(recorder.clone()),
             RemoveRequestHeaderLayer::hop_by_hop(),
             RemoveResponseHeaderLayer::hop_by_hop(),
         )
             .into_layer(plain_client),
     ));
-    scope.spawn_task(listener.serve(http));
+    scope.spawn_task(listener.serve(Accept {
+        recorder,
+        inner: http,
+    }));
 
     Ok(ProxyHandle {
         addr,
         scope: Some(scope),
     })
+}
+
+/// Gives every accepted connection an identity.
+#[derive(Clone)]
+struct Accept<S> {
+    recorder: Arc<dyn Recorder>,
+    inner: S,
+}
+
+impl<S: Service<TcpStream>> Service<TcpStream> for Accept<S> {
+    type Output = S::Output;
+    type Error = S::Error;
+
+    async fn serve(&self, stream: TcpStream) -> Result<S::Output, S::Error> {
+        let client = ClientId::next();
+        stream.extensions().insert(Client(client));
+        if let Some(info) = stream.extensions().get_ref::<SocketInfo>() {
+            self.recorder.record(Event::ClientConnected {
+                client,
+                addr: info.peer_addr().into(),
+            });
+        }
+        self.inner.serve(stream).await
+    }
 }
 
 fn client_config(
@@ -173,6 +214,7 @@ fn client_config(
 fn tunnel<I, E>(
     scope: &WeakScope,
     ca: Arc<CertAuthority>,
+    bypass: Arc<BypassList>,
     client_config: Arc<ClientConfig>,
     recorder: Arc<dyn Recorder>,
 ) -> impl Service<BridgeIo<I, E>, Output = (), Error = Infallible> + Clone
@@ -193,15 +235,22 @@ where
         web_socket,
         ArcLayer::new(),
     ));
-    let http = HttpPeekRouter::new(relay)
-        .with_fallback(MapOutputLayer::new(drop).into_layer(IoForwardService::new(scope.clone())));
+    let forward = |reason| Forward {
+        recorder: recorder.clone(),
+        reason,
+        io: IoForwardService::new(scope.clone()),
+    };
+    let bypassed = forward(TunnelReason::Bypassed);
+    let http = HttpPeekRouter::new(relay).with_fallback(forward(TunnelReason::NotHttp));
     let tls = TlsIntercept {
         ca,
         client_config,
         recorder,
         inner: http.clone(),
     };
-    Arc::new(
-        ConsumeErrLayer::trace_as_debug().into_layer(TlsPeekRouter::new(tls).with_fallback(http)),
-    )
+    Arc::new(ConsumeErrLayer::trace_as_debug().into_layer(TunnelEntry {
+        bypass,
+        forward: bypassed,
+        inner: TlsPeekRouter::new(tls).with_fallback(http),
+    }))
 }

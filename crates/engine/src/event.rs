@@ -1,10 +1,28 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use bytes::Bytes;
 
-/// Identifies one request/response exchange within a process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Identifies one request/response exchange, or one opaque tunnel, within a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FlowId(pub u64);
+
+/// Identifies one connection from an application to the proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClientId(pub u64);
+
+impl ClientId {
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 impl FlowId {
     pub(crate) fn next() -> Self {
@@ -49,10 +67,56 @@ pub enum TlsSide {
     Server,
 }
 
+/// Where a request or tunnel wants to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsSession {
+    /// Such as `TLSv1.3`.
+    pub version: String,
+    pub cipher: String,
+    pub handshake: Duration,
+}
+
+/// How a connection to a server came about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConnection {
+    pub address: Option<SocketAddr>,
+    /// Until the first address was found. `None` if no lookup was
+    /// needed, as for IP addresses and `localhost`.
+    pub dns: Option<Duration>,
+    pub connect: Duration,
+    pub tls: Option<TlsSession>,
+}
+
+/// The server connection an exchange ran on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerUse {
+    pub connection: Arc<ServerConnection>,
+    /// An earlier exchange already used it, so this one did not wait for it to open.
+    pub reused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelReason {
+    /// The host is on the list of hosts that are not intercepted.
+    Bypassed,
+    /// The content is not HTTP.
+    NotHttp,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// An application connected to the proxy. Its process can be found by `addr`
+    /// as long as the connection is open.
+    ClientConnected { client: ClientId, addr: SocketAddr },
     Request {
         id: FlowId,
+        client: Option<ClientId>,
         method: String,
         /// Absolute, including the scheme and host.
         uri: String,
@@ -64,9 +128,14 @@ pub enum Event {
         status: u16,
         version: String,
         headers: Vec<Header>,
+        server: Option<ServerUse>,
     },
     /// No response was received.
-    Failed { id: FlowId, error: String },
+    Failed {
+        id: FlowId,
+        error: String,
+        server: Option<ServerUse>,
+    },
     BodyChunk {
         id: FlowId,
         direction: Direction,
@@ -83,10 +152,32 @@ pub enum Event {
         direction: Direction,
         payload: Payload,
     },
+    /// A tunnel could not be opened, so no request was ever seen.
+    ConnectFailed {
+        id: FlowId,
+        client: Option<ClientId>,
+        target: Target,
+        error: String,
+    },
     TlsFailed {
-        host: String,
+        id: FlowId,
+        client: Option<ClientId>,
+        target: Target,
         side: TlsSide,
         error: String,
+    },
+    /// A tunnel whose content is passed on without being recorded.
+    TunnelOpened {
+        id: FlowId,
+        client: Option<ClientId>,
+        target: Target,
+        reason: TunnelReason,
+        server: Option<Arc<ServerConnection>>,
+    },
+    TunnelClosed {
+        id: FlowId,
+        to_server: u64,
+        to_client: u64,
     },
 }
 

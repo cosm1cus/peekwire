@@ -1,0 +1,53 @@
+//! What PeekWire needs from the operating system.
+//!
+//! Everything here blocks, so call it away from the proxy's own tasks.
+
+mod ca_files;
+mod process;
+mod proxy;
+mod trust;
+
+pub use ca_files::{CaFileError, load_or_create_ca};
+pub use process::{Process, find_clients};
+pub use proxy::{Guard, SystemProxy, run_guard};
+pub use trust::{Trust, install_trust, remove_trust, trust};
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformError {
+    #[error("this desktop has no system proxy setting that PeekWire can change")]
+    NoSystemProxy,
+    #[error("{command} failed: {message}")]
+    Command { command: String, message: String },
+    #[error("invalid certificate")]
+    Certificate,
+    #[error("the saved proxy settings are damaged: {0}")]
+    Saved(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Run a program and return what it printed.
+#[cfg(unix)]
+fn run(program: &str, args: &[&str]) -> Result<String, PlatformError> {
+    let command = || format!("{program} {}", args.first().unwrap_or(&""));
+    let output = std::process::Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| PlatformError::Command {
+            command: command(),
+            message: e.to_string(),
+        })?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Err(PlatformError::Command {
+        command: command(),
+        message: match (stderr.trim(), stdout.trim()) {
+            ("", "") => output.status.to_string(),
+            ("", text) | (text, _) => text.to_owned(),
+        },
+    })
+}

@@ -9,7 +9,9 @@ use futures_util::{SinkExt, StreamExt, stream};
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::{Request, Response, body::Frame, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use peekwire_engine::{BodyOutcome, Direction, Event, Header, Payload, TlsSide};
+use peekwire_engine::{
+    BodyOutcome, Direction, Event, Header, Payload, ServerUse, TlsSide, TunnelReason,
+};
 use rustls::RootCertStore;
 use support::{HOST, TestProxy, read_head, tls_origin};
 use tokio::{
@@ -367,7 +369,7 @@ async fn clients_that_reject_our_certificate_are_reported() {
 
 fn tls_failure(event: &Event) -> Option<(String, TlsSide)> {
     match event {
-        Event::TlsFailed { host, side, .. } => Some((host.clone(), *side)),
+        Event::TlsFailed { target, side, .. } => Some((target.host.clone(), *side)),
         _ => None,
     }
 }
@@ -400,4 +402,193 @@ async fn shutdown_frees_the_port() {
     let addr = proxy.handle.addr();
     timeout(LIMIT, proxy.handle.shutdown()).await.unwrap();
     TcpListener::bind(addr).await.unwrap();
+}
+
+fn server_use(event: &Event) -> Option<ServerUse> {
+    match event {
+        Event::Response { server, .. } => server.clone(),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn exchanges_carry_their_client_and_server_connection() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        for _ in 0..2 {
+            read_head(&mut io).await;
+            io.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+            io.flush().await.unwrap();
+        }
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let client_addr = io.get_ref().0.local_addr().unwrap();
+    for _ in 0..2 {
+        let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+        io.write_all(request.as_bytes()).await.unwrap();
+        timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    }
+
+    let connected = proxy
+        .wait_for(|event| match event {
+            Event::ClientConnected { client, addr } if *addr == client_addr => Some(*client),
+            _ => None,
+        })
+        .await;
+    let clients: Vec<_> = proxy
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Request { client, .. } => Some(*client),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clients, [Some(connected); 2]);
+
+    let uses: Vec<_> = proxy.events().iter().filter_map(server_use).collect();
+    let [first, second] = uses.as_slice() else {
+        panic!("{uses:?}");
+    };
+    assert!(!first.reused && second.reused);
+    assert_eq!(first.connection, second.connection);
+    assert_eq!(first.connection.address.unwrap().port(), origin.port());
+    let tls = first.connection.tls.as_ref().unwrap();
+    assert_eq!(tls.version, "TLSv1.3");
+    assert!(tls.cipher.starts_with("TLS13_"), "{}", tls.cipher);
+}
+
+#[tokio::test]
+async fn plain_requests_carry_their_server_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut io, _) = listener.accept().await.unwrap();
+        read_head(&mut io).await;
+        io.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let proxy = TestProxy::start(vec![]).await;
+    let mut io = TcpStream::connect(proxy.handle.addr()).await.unwrap();
+    let request = format!("GET http://{origin}/ HTTP/1.1\r\nHost: {origin}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    timeout(LIMIT, read_head(&mut io)).await.unwrap();
+
+    let used = proxy.wait_for(server_use).await;
+    assert!(!used.reused);
+    assert_eq!(used.connection.address, Some(origin));
+    assert_eq!(used.connection.dns, None);
+    assert_eq!(used.connection.tls, None);
+}
+
+#[tokio::test]
+async fn bypassed_hosts_keep_their_own_certificate() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        io.write_all(b"secret").await.unwrap();
+        io.shutdown().await.unwrap();
+    })
+    .await;
+    // The proxy trusts nothing, so intercepting would fail.
+    let proxy = TestProxy::start(vec![]).await;
+    proxy.bypass.set([HOST.to_owned()]);
+    let mut only_origin = RootCertStore::empty();
+    only_origin.add(root).unwrap();
+    let mut io = proxy
+        .try_tls(origin.port(), &["http/1.1"], only_origin)
+        .await
+        .unwrap();
+    let mut content = String::new();
+    timeout(LIMIT, io.read_to_string(&mut content))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(content, "secret");
+    drop(io);
+
+    let (id, host, reason) = proxy
+        .wait_for(|event| match event {
+            Event::TunnelOpened {
+                id, target, reason, ..
+            } => Some((*id, target.host.clone(), *reason)),
+            _ => None,
+        })
+        .await;
+    assert_eq!((host.as_str(), reason), (HOST, TunnelReason::Bypassed));
+    let received = proxy
+        .wait_for(|event| match event {
+            Event::TunnelClosed {
+                id: closed,
+                to_client,
+                ..
+            } if *closed == id => Some(*to_client),
+            _ => None,
+        })
+        .await;
+    assert!(received > 6);
+}
+
+#[tokio::test]
+async fn unreachable_servers_are_reported() {
+    // Bound and dropped, so nothing listens on it.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let proxy = TestProxy::start(vec![]).await;
+
+    let mut io = TcpStream::connect(proxy.handle.addr()).await.unwrap();
+    let request = format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+    let (target, error) = proxy
+        .wait_for(|event| match event {
+            Event::ConnectFailed { target, error, .. } => Some((target.clone(), error.clone())),
+            _ => None,
+        })
+        .await;
+    assert_eq!((target.host.as_str(), target.port), ("127.0.0.1", port));
+    assert!(!error.is_empty());
+
+    let mut io = TcpStream::connect(proxy.handle.addr()).await.unwrap();
+    let request = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+    proxy
+        .wait_for(|event| matches!(event, Event::Failed { .. }).then_some(()))
+        .await;
+    let connect_failures = proxy
+        .events()
+        .iter()
+        .filter(|event| matches!(event, Event::ConnectFailed { .. }))
+        .count();
+    assert_eq!(connect_failures, 1, "a plain request is reported once");
+}
+
+/// Without this, the proxy would connect to itself again and again.
+#[tokio::test]
+async fn requests_to_the_proxy_itself_get_its_own_page() {
+    let proxy = TestProxy::start(vec![]).await;
+    let addr = proxy.handle.addr();
+    for target in [
+        "/peekwire-ca.pem",
+        &format!("http://{addr}/peekwire-ca.pem"),
+    ] {
+        let mut io = TcpStream::connect(addr).await.unwrap();
+        let request = format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        io.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        timeout(LIMIT, io.read_to_string(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(proxy.ca.cert_pem()), "{response}");
+    }
 }

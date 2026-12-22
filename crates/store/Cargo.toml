@@ -1,0 +1,22 @@
+[package]
+name = "peekwire-store"
+description = "Recorded traffic of PeekWire: kept in bounded memory, ready to be listed and read"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+brotli = { version = "9", default-features = false, features = ["std"] }
+bytes = "1"
+flate2 = "1"
+peekwire-engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+zstd = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

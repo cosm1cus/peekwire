@@ -1,0 +1,275 @@
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use peekwire_engine::{ClientId, Direction, FlowId, Header, Payload, ServerUse};
+use serde::Serialize;
+
+use crate::{
+    body::{Body, BodyState},
+    store::ClientInfo,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FlowKind {
+    Http,
+    WebSocket,
+    /// Passed on without a look inside.
+    Tunnel,
+    /// The server could not be reached.
+    ConnectFailed,
+    /// The TLS handshake with the application failed.
+    ClientTlsFailed,
+    /// The TLS handshake with the server failed.
+    ServerTlsFailed,
+}
+
+/// Moments of an exchange, counted from its start.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    pub started: SystemTime,
+    pub(crate) clock: Instant,
+    pub request_sent: Option<Duration>,
+    pub response_started: Option<Duration>,
+    pub finished: Option<Duration>,
+}
+
+impl Timing {
+    pub(crate) fn start() -> Self {
+        Self {
+            started: SystemTime::now(),
+            clock: Instant::now(),
+            request_sent: None,
+            response_started: None,
+            finished: None,
+        }
+    }
+
+    pub fn started_ms(&self) -> u64 {
+        self.started
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub direction: Direction,
+    pub payload: Payload,
+    /// Counted from the start of the flow.
+    pub at: Duration,
+}
+
+impl Message {
+    pub fn size(&self) -> usize {
+        match &self.payload {
+            Payload::Text(text) => text.len(),
+            Payload::Binary(data) => data.len(),
+        }
+    }
+}
+
+/// One row of the traffic list: an exchange, a tunnel or a failed connection.
+#[derive(Debug, Clone)]
+pub struct Flow {
+    pub id: FlowId,
+    pub kind: FlowKind,
+    pub client: Option<ClientId>,
+    pub app: Option<Arc<ClientInfo>>,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub request_version: String,
+    pub request_headers: Vec<Header>,
+    pub request_body: Body,
+    pub status: Option<u16>,
+    pub response_version: String,
+    pub response_headers: Vec<Header>,
+    pub response_body: Body,
+    pub messages: VecDeque<Message>,
+    /// Messages removed later to free memory.
+    pub messages_evicted: u64,
+    pub error: Option<String>,
+    pub server: Option<ServerUse>,
+    pub timing: Timing,
+    pub(crate) revision: u64,
+}
+
+impl Flow {
+    pub(crate) fn new(id: FlowId, kind: FlowKind, method: &str, url: String) -> Self {
+        Self {
+            id,
+            kind,
+            client: None,
+            app: None,
+            method: method.to_owned(),
+            host: host_of(&url).to_owned(),
+            url,
+            request_version: String::new(),
+            request_headers: Vec::new(),
+            request_body: Body::default(),
+            status: None,
+            response_version: String::new(),
+            response_headers: Vec::new(),
+            response_body: Body::default(),
+            messages: VecDeque::new(),
+            messages_evicted: 0,
+            error: None,
+            server: None,
+            timing: Timing::start(),
+            revision: 0,
+        }
+    }
+
+    pub fn summary(&self) -> Summary {
+        Summary {
+            id: self.id.0,
+            kind: self.kind,
+            method: self.method.clone(),
+            url: self.url.clone(),
+            host: self.host.clone(),
+            app: self.app.as_ref().map(|app| app.name.clone()),
+            status: self.status,
+            mime: self.mime(),
+            request_size: self.request_body.size,
+            response_size: self.response_body.size,
+            messages: self.messages.len() as u64 + self.messages_evicted,
+            started: self.timing.started_ms(),
+            duration: self.timing.finished.map(|d| d.as_secs_f64() * 1000.0),
+            error: self.error.clone(),
+        }
+    }
+
+    /// The media type of the response, without parameters.
+    fn mime(&self) -> Option<String> {
+        let value = header(&self.response_headers, "content-type")?;
+        let mime = value.split(';').next().unwrap_or_default().trim();
+        Some(mime.to_ascii_lowercase())
+    }
+
+    /// Bytes that stay until the flow itself is removed.
+    pub(crate) fn metadata_size(&self) -> usize {
+        let headers = self.request_headers.iter().chain(&self.response_headers);
+        size_of::<Self>()
+            + 2 * self.url.len()
+            + headers
+                .map(|h| size_of::<Header>() + h.name.len() + h.value.len())
+                .sum::<usize>()
+    }
+
+    pub(crate) fn content_size(&self) -> usize {
+        self.request_body.data.len()
+            + self.response_body.data.len()
+            + self.messages.iter().map(message_cost).sum::<usize>()
+    }
+
+    /// Whether the response may end without its body ever being read.
+    pub(crate) fn body_is_whole(&self) -> bool {
+        let body = &self.response_body;
+        self.method == "HEAD"
+            || matches!(self.status, Some(100..=199 | 204 | 304))
+            || header(&self.response_headers, "content-length")
+                .and_then(|length| length.trim().parse().ok())
+                .is_some_and(|length: u64| length == body.size)
+    }
+
+    pub(crate) fn finish(&mut self) {
+        let elapsed = self.timing.clock.elapsed();
+        self.timing.finished.get_or_insert(elapsed);
+    }
+
+    pub(crate) fn body_mut(&mut self, direction: Direction) -> &mut Body {
+        match direction {
+            Direction::ToServer => &mut self.request_body,
+            Direction::ToClient => &mut self.response_body,
+        }
+    }
+
+    pub(crate) fn end_body(&mut self, direction: Direction, complete: bool) {
+        let complete = match direction {
+            Direction::ToServer => {
+                let elapsed = self.timing.clock.elapsed();
+                self.timing.request_sent.get_or_insert(elapsed);
+                complete || self.request_body.size == 0
+            }
+            Direction::ToClient => {
+                self.finish();
+                complete || self.body_is_whole()
+            }
+        };
+        self.body_mut(direction).state = if complete {
+            BodyState::Complete
+        } else {
+            BodyState::Broken
+        };
+    }
+}
+
+pub(crate) fn message_cost(message: &Message) -> usize {
+    size_of::<Message>() + message.size()
+}
+
+pub(crate) fn header<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(name))
+        .and_then(|h| std::str::from_utf8(&h.value).ok())
+}
+
+/// The host of an absolute URL or a `host:port` pair, without the port.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    match authority.rsplit_once(':') {
+        // The colons inside an IPv6 address are not followed by a port.
+        Some((host, port)) if !port.contains(']') => host,
+        _ => authority,
+    }
+}
+
+/// What the traffic list shows of a flow.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub id: u64,
+    pub kind: FlowKind,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub app: Option<String>,
+    pub status: Option<u16>,
+    pub mime: Option<String>,
+    pub request_size: u64,
+    pub response_size: u64,
+    pub messages: u64,
+    /// Milliseconds since 1970.
+    pub started: u64,
+    /// Milliseconds, once finished.
+    pub duration: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        for (url, host) in [
+            ("https://example.com/a:b?c@d", "example.com"),
+            ("http://example.com:8080", "example.com"),
+            ("http://user:pass@example.com:80/", "example.com"),
+            ("https://[::1]:8443/x", "[::1]"),
+            ("https://[::1]/x", "[::1]"),
+            ("https://example.com?x=1", "example.com"),
+            ("example.com:443", "example.com"),
+        ] {
+            assert_eq!(host_of(url), host, "{url}");
+        }
+    }
+}

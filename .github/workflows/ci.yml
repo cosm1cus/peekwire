@@ -42,3 +42,85 @@ jobs:
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+  # Changes the settings of the whole computer, so it runs apart from the other tests.
+  system:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            trust: certutil -addstore Root "$PEEKWIRE_TRUSTED_CA/ca.pem"
+            browser: C:/Program Files/Google/Chrome/Application/chrome.exe
+          - os: macos-latest
+            trust: >-
+              sudo security add-trusted-cert -d -r trustRoot
+              -k /Library/Keychains/System.keychain "$PEEKWIRE_TRUSTED_CA/ca.pem"
+            browser: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+          - os: ubuntu-latest
+            trust: |
+              sudo cp "$PEEKWIRE_TRUSTED_CA/ca.pem" /usr/local/share/ca-certificates/peekwire.crt
+              sudo update-ca-certificates
+              mkdir -p ~/.pki/nssdb
+              certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n "PeekWire Local CA" -i "$PEEKWIRE_TRUSTED_CA/ca.pem"
+            browser: /usr/bin/google-chrome
+            # A session of its own holds the desktop settings.
+            session: dbus-run-session --
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PEEKWIRE_BROWSER: ${{ matrix.browser }}
+      XDG_CURRENT_DESKTOP: GNOME
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Desktop settings and certificate tools
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            dbus dconf-gsettings-backend gsettings-desktop-schemas libnss3-tools libkf5config-bin
+          # Stands in for the password dialog.
+          printf '#!/bin/sh\nexec sudo "$@"\n' | sudo tee /usr/local/bin/pkexec
+          sudo chmod +x /usr/local/bin/pkexec
+      - name: Build
+        run: cargo test --locked -p peekwire-platform --no-run
+      - name: System proxy
+        run: >-
+          ${{ matrix.session }} cargo test --locked -p peekwire-platform --test system --
+          --ignored --test-threads 1 --skip helper --skip trust
+      - name: System proxy on KDE
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          XDG_CURRENT_DESKTOP: KDE
+          KDE_SESSION_VERSION: 5
+        run: |
+          mkdir -p ~/.config
+          dbus-run-session -- cargo test --locked -p peekwire-platform --test system -- \
+            --ignored --test-threads 1 the_system_proxy a_killed
+          cat ~/.config/kioslaverc
+      - name: Certificate, installed and removed
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --locked -p peekwire-platform --test system -- --ignored trust_is_installed
+      - name: Trust a certificate
+        run: |
+          echo "PEEKWIRE_TRUSTED_CA=$RUNNER_TEMP/ca" >> "$GITHUB_ENV"
+          export PEEKWIRE_TRUSTED_CA="$RUNNER_TEMP/ca"
+          cargo run --locked -q -p peekwire-platform --example make_ca -- "$PEEKWIRE_TRUSTED_CA"
+          ${{ matrix.trust }}
+      - name: Certificate, recognised
+        run: >-
+          cargo test --locked -p peekwire-platform --test system --
+          --ignored a_trusted_certificate
+      - name: Browser
+        run: >-
+          ${{ matrix.session }} cargo test --locked -p peekwire-platform --test browser --
+          --ignored --nocapture

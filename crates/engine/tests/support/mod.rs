@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use peekwire_engine::{CertAuthority, Event, ProxyConfig, ProxyHandle, start};
+use peekwire_engine::{BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, start};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
@@ -59,6 +59,7 @@ where
 pub struct TestProxy {
     pub handle: ProxyHandle,
     pub ca: Arc<CertAuthority>,
+    pub bypass: Arc<BypassList>,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -69,13 +70,19 @@ impl TestProxy {
         let sink = events.clone();
         let mut config = ProxyConfig::new(ca.clone());
         config.server_roots = Some(server_roots);
+        let bypass = config.bypass.clone();
         let handle = start(
             config,
             Arc::new(move |event| sink.lock().unwrap().push(event)),
         )
         .await
         .unwrap();
-        Self { handle, ca, events }
+        Self {
+            handle,
+            ca,
+            bypass,
+            events,
+        }
     }
 
     /// Open a tunnel to `port` on [`HOST`]. The client trusts only the proxy's root.
