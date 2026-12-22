@@ -75,6 +75,16 @@ npm --prefix apps/desktop test
 npm --prefix apps/desktop run dev  # the window in a browser, with invented traffic
 ```
 
+To check everything before you push, including the real window:
+
+```sh
+node scripts/check.mjs             # on Windows this includes Linux, through WSL
+node scripts/check.mjs --quick     # without the window
+```
+
+It reports all failures at once. Set `PEEKWIRE_MAC` to a Mac that `ssh` can reach, such as
+`me@mac.local`, and it is checked at the same time.
+
 The tests in `crates/platform` that change the proxy and certificates of the computer are ignored.
 CI runs them on all three systems.
 
