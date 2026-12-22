@@ -11,9 +11,9 @@ use rama::{
 };
 
 use crate::{
-    bypass::BypassList,
     connect::{ServerSide, client, target},
     event::{Event, FlowId, Recorder, TunnelReason},
+    hosts::HostList,
     rejection::Rejections,
     send::is_own,
 };
@@ -63,7 +63,7 @@ where
 /// The start of every tunnel: decides whether to look inside.
 #[derive(Clone)]
 pub(crate) struct TunnelEntry<S> {
-    pub(crate) bypass: Arc<BypassList>,
+    pub(crate) bypass: Arc<HostList>,
     pub(crate) rejections: Arc<Rejections>,
     pub(crate) forward: Forward,
     pub(crate) inner: S,

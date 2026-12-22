@@ -199,6 +199,16 @@ impl Flow {
         }
     }
 
+    /// A quick copy with only what identifies the flow: no headers, bodies or
+    /// messages.
+    pub fn clone_without_content(&self) -> Self {
+        Self {
+            status: self.status,
+            error: self.error.clone(),
+            ..Self::new(self.id, self.kind, &self.method, self.url.clone())
+        }
+    }
+
     pub fn summary(&self) -> Summary {
         Summary {
             id: self.id.0,

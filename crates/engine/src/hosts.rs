@@ -1,11 +1,11 @@
 use std::sync::{PoisonError, RwLock};
 
-/// Hosts whose TLS is passed on untouched, for applications that accept only
-/// their own certificate. Can be changed while the proxy runs.
+/// Host patterns that can be changed while they are in use. The proxy passes on
+/// the TLS of such hosts untouched.
 #[derive(Debug, Default)]
-pub struct BypassList(RwLock<Vec<String>>);
+pub struct HostList(RwLock<Vec<String>>);
 
-impl BypassList {
+impl HostList {
     /// Replace the list. `*` in a pattern stands for any characters, so
     /// `*.example.com` covers every subdomain but not `example.com` itself.
     pub fn set(&self, patterns: impl IntoIterator<Item = String>) {
@@ -68,7 +68,7 @@ mod tests {
             ("", "example.com", false),
             (" Example.COM ", "example.com", true),
         ] {
-            let list = BypassList::default();
+            let list = HostList::default();
             list.set([pattern.to_owned()]);
             assert_eq!(list.contains(host), expected, "{pattern:?} {host:?}");
         }

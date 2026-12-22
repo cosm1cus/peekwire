@@ -8,7 +8,7 @@ use std::{
 };
 
 use peekwire_engine::{
-    BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, Rejections, start,
+    CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Rejections, start,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::{
@@ -61,7 +61,7 @@ where
 pub struct TestProxy {
     pub handle: ProxyHandle,
     pub ca: Arc<CertAuthority>,
-    pub bypass: Arc<BypassList>,
+    pub bypass: Arc<HostList>,
     pub rejections: Arc<Rejections>,
     events: Arc<Mutex<Vec<Event>>>,
 }

@@ -32,11 +32,11 @@ use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs, pki_types::Certific
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::{
-    bypass::BypassList,
     ca::CertAuthority,
     capture::{CaptureLayer, RelayWebSocket},
     connect::{Client, Connector},
     event::{ClientId, Event, Recorder, TunnelReason},
+    hosts::HostList,
     local::LocalPageLayer,
     rejection::Rejections,
     send::{Own, OwnConnections, Sender},
@@ -50,7 +50,7 @@ pub struct ProxyConfig {
     /// Keep this on loopback unless the user explicitly allows other devices.
     pub listen: SocketAddr,
     pub ca: Arc<CertAuthority>,
-    pub bypass: Arc<BypassList>,
+    pub bypass: Arc<HostList>,
     pub rejections: Arc<Rejections>,
     /// Trust only these roots for server certificates instead of the operating system's.
     pub server_roots: Option<Vec<CertificateDer<'static>>>,
@@ -241,7 +241,7 @@ fn client_config(
 fn tunnel<I, E>(
     scope: &WeakScope,
     ca: Arc<CertAuthority>,
-    bypass: Arc<BypassList>,
+    bypass: Arc<HostList>,
     rejections: Arc<Rejections>,
     client_config: Arc<ClientConfig>,
     recorder: Arc<dyn Recorder>,

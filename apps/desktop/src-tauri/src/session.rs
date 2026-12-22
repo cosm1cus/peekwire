@@ -8,9 +8,7 @@ use std::{
     thread,
 };
 
-use peekwire_engine::{
-    BypassList, CertAuthority, Event, ProxyConfig, ProxyHandle, Recorder, start,
-};
+use peekwire_engine::{CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Recorder, start};
 use peekwire_platform::{Guard, SystemProxy, load_or_create_ca, name_clients};
 use peekwire_store::{ClientInfo, Store};
 
@@ -22,7 +20,7 @@ pub struct Session {
     pub dir: PathBuf,
     pub ca: Arc<CertAuthority>,
     pub store: Arc<Store>,
-    bypass: Arc<BypassList>,
+    bypass: Arc<HostList>,
     system_proxy: SystemProxy,
     inner: Mutex<Inner>,
 }
@@ -43,7 +41,7 @@ impl Session {
             eprintln!("cannot restore the system proxy: {error}");
         }
         let settings = Settings::load(&dir);
-        let bypass = Arc::new(BypassList::default());
+        let bypass = Arc::new(HostList::default());
         bypass.set(settings.bypass.clone());
         Ok(Self {
             ca: Arc::new(load_or_create_ca(&dir)?),
