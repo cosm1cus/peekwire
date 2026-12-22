@@ -47,7 +47,7 @@ use crate::{
     send::{Own, OwnConnections, Sender},
     socks::{self, ServeSocks},
     tls::{Terminate, TlsAlone, TlsIntercept},
-    tunnel::{Forward, OpenTunnel, TunnelEntry},
+    tunnel::{AwaitRequest, Forward, OpenTunnel, TunnelEntry},
     upstream::{HandOver, Upstream},
 };
 
@@ -223,7 +223,9 @@ pub async fn start(
         io: IoForwardService::new(weak.clone()),
     };
     // What is inside a tunnel: TLS, then HTTP, then raw bytes.
-    let tunnelled = HttpPeekRouter::new(relay).with_fallback(forward(TunnelReason::NotHttp));
+    let tunnelled = HttpPeekRouter::new(relay)
+        .with_peek_policy(AwaitRequest)
+        .with_fallback(forward(TunnelReason::NotHttp));
     let tls = TlsIntercept {
         terminate: Terminate {
             ca: config.ca.clone(),

@@ -315,8 +315,9 @@ async fn servers_get_the_client_certificate_they_ask_for() {
     let pem = format!("{}{}", signing_key.serialize_pem(), cert.pem());
     let proxy = TestProxy::start(vec![root]).await;
 
-    // Without it, the server hangs up.
+    // Without it, the server hangs up, even before the request comes.
     let mut tls = proxy.tls(origin.port(), &["http/1.1"]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
     tls.write_all(request.as_bytes()).await.unwrap();
     let failed = proxy.wait_for(|event| match event {

@@ -9,7 +9,10 @@ use rama::{
         layer::upgrade::{UpgradeOutput, UpgradeResponse, Upgraded},
         service::web::response::IntoResponse,
     },
-    io::{Bridge, BridgeIo, Io},
+    io::{
+        Bridge, BridgeIo, Io,
+        peek::{PeekAction, PeekPolicy, PeekPolicyProvider},
+    },
     net::{
         ConnectorTargetInputExt, Protocol,
         client::{ConnectRequest, ConnectionErrorKind, ConnectorService, ConnectorTarget},
@@ -22,7 +25,7 @@ use tokio::time::timeout;
 use crate::{
     connect::{Connector, Quiet, ServerSide, client, target},
     devices::{Devices, Peer},
-    event::{Event, FlowId, Recorder, TunnelReason},
+    event::{ClientCertificate, Event, FlowId, Recorder, TunnelReason},
     hosts::HostList,
     local::OUR_HOST,
     rejection::Rejections,
@@ -68,6 +71,30 @@ where
             to_client,
         });
         result.map(drop)
+    }
+}
+
+/// What to do if a server hangs up before the application has sent anything.
+///
+/// The application should notice, too, and connect again. But a server that got
+/// no certificate hangs up at once, and only a request can show the user why.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AwaitRequest;
+
+impl<I, E> PeekPolicyProvider<BridgeIo<I, E>> for AwaitRequest
+where
+    I: ExtensionsRef,
+{
+    fn peek_policy(&self, bridge: &BridgeIo<I, E>) -> PeekPolicy {
+        let side = bridge.ingress.extensions().get_ref::<ServerSide>();
+        let tls = side.and_then(|side| side.connection.tls.as_ref());
+        if tls.is_some_and(|tls| tls.client_certificate == ClientCertificate::Missing) {
+            PeekPolicy::FAIL_OPEN
+                .with_egress_closed_idle(PeekAction::Wait)
+                .with_egress_closed_partial(PeekAction::Wait)
+        } else {
+            PeekPolicy::FAIL_OPEN
+        }
     }
 }
 
