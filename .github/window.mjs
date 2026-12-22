@@ -303,7 +303,8 @@ try {
           .concat(["-servername", "example.com", "-verify_return_error"]),
         { input: "", timeout: 20_000 },
       );
-      return /issuer=(.*)/.exec(stdout)?.[1] ?? "";
+      // Of the first certificate in the chain, shown even if it is refused.
+      return /^ 0 s:.*\r?\n +i:(.*)/m.exec(stdout)?.[1].trim() ?? "";
     };
     const issuers = [];
     while (issuers.length < 8 && (issuers.length === 0 || issuers.at(-1).includes("PeekWire"))) {
