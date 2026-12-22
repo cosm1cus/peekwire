@@ -3,11 +3,15 @@
 //! Everything here blocks, so call it away from the proxy's own tasks.
 
 mod ca_files;
+#[cfg(windows)]
+mod copies;
 mod process;
 mod proxy;
 mod trust;
 
 pub use ca_files::{CaFileError, load_or_create_ca, load_or_create_token, replace_token};
+#[cfg(windows)]
+pub use copies::wait_for_ending_copy;
 pub use process::{Process, name_clients};
 pub use proxy::{Guard, SystemProxy, run_guard};
 pub use trust::{Trust, install_trust, remove_trust, trust};

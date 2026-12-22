@@ -60,6 +60,9 @@ fn main() -> ExitCode {
         };
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    peekwire_platform::wait_for_ending_copy(&context.config().identifier);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -112,7 +115,7 @@ fn main() -> ExitCode {
             commands::save_traffic,
             commands::open_traffic,
         ])
-        .build(tauri::generate_context!());
+        .build(context);
     match app {
         Ok(app) => {
             app.run(|app, event| {
