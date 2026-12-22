@@ -13,8 +13,8 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use peekwire_engine::{
-    Direction, FlowId, Header, Opened, Payload, ServerConnection, ServerUse, TlsSession,
-    TunnelReason,
+    ClientCertificate, Direction, FlowId, Header, Opened, Payload, ServerConnection, ServerUse,
+    TlsSession, TunnelReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,11 @@ struct Record {
     rules: Vec<String>,
     #[serde(default)]
     notes: Vec<String>,
+    // Since 0.3.
+    #[serde(default)]
+    request_trailers: Vec<Pair>,
+    #[serde(default)]
+    response_trailers: Vec<Pair>,
 }
 
 /// A header. Values can hold any bytes, so each byte becomes one character.
@@ -127,6 +132,9 @@ struct Server {
     connect: u64,
     tls: Option<Tls>,
     opened: OpenedRecord,
+    /// Since 0.3.
+    #[serde(default)]
+    proxy: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +142,26 @@ struct Tls {
     version: String,
     cipher: String,
     handshake: u64,
+    /// Whether one was sent, if the server asked. Since 0.3.
+    #[serde(default)]
+    client_certificate: Option<bool>,
+}
+
+/// What files say about [`ClientCertificate`].
+pub(crate) fn certificate_sent(certificate: ClientCertificate) -> Option<bool> {
+    match certificate {
+        ClientCertificate::NotAsked => None,
+        ClientCertificate::Missing => Some(false),
+        ClientCertificate::Sent => Some(true),
+    }
+}
+
+pub(crate) fn client_certificate(sent: Option<bool>) -> ClientCertificate {
+    match sent {
+        None => ClientCertificate::NotAsked,
+        Some(false) => ClientCertificate::Missing,
+        Some(true) => ClientCertificate::Sent,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -274,6 +302,8 @@ impl From<&Flow> for Record {
             asked: flow.asked.clone(),
             rules: flow.rules.clone(),
             notes: flow.notes.clone(),
+            request_trailers: pairs(&flow.request_trailers),
+            response_trailers: pairs(&flow.response_trailers),
         }
     }
 }
@@ -309,6 +339,8 @@ impl Record {
         flow.asked = self.asked;
         flow.rules = self.rules;
         flow.notes = self.notes;
+        flow.request_trailers = headers(self.request_trailers);
+        flow.response_trailers = headers(self.response_trailers);
         flow.timing = Timing {
             started: UNIX_EPOCH
                 .checked_add(Duration::from_nanos(self.started))
@@ -412,7 +444,9 @@ impl From<&ServerUse> for Server {
                 version: tls.version.clone(),
                 cipher: tls.cipher.clone(),
                 handshake: nanos(tls.handshake),
+                client_certificate: certificate_sent(tls.client_certificate),
             }),
+            proxy: connection.proxy.clone(),
             opened: match server.opened {
                 Opened::Before => OpenedRecord::Before,
                 Opened::During => OpenedRecord::During,
@@ -433,7 +467,9 @@ impl From<Server> for ServerUse {
                     version: tls.version,
                     cipher: tls.cipher,
                     handshake: Duration::from_nanos(tls.handshake),
+                    client_certificate: client_certificate(tls.client_certificate),
                 }),
+                proxy: server.proxy,
             }),
             opened: match server.opened {
                 OpenedRecord::Before => Opened::Before,

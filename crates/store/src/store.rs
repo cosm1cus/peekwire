@@ -7,7 +7,7 @@ use std::{
 };
 
 use peekwire_engine::{
-    BodyOutcome, ClientId, Event, FlowId, Opened, Recorder, ServerUse, Target, TlsSide,
+    BodyOutcome, ClientId, Direction, Event, FlowId, Opened, Recorder, ServerUse, Target, TlsSide,
 };
 use serde::Serialize;
 
@@ -161,7 +161,9 @@ impl Store {
     }
 
     /// Add a flow that was not recorded here, even while paused.
-    pub fn add(&self, flow: Flow) {
+    pub fn add(&self, mut flow: Flow) {
+        flow.recognise(Direction::ToServer);
+        flow.recognise(Direction::ToClient);
         let mut state = self.lock();
         state.content += flow.content_size();
         state.list(flow);
@@ -285,6 +287,11 @@ impl Store {
                 });
                 state.content += kept;
             }
+            Event::Trailers {
+                id,
+                direction,
+                headers,
+            } => state.update(id, |flow| flow.set_trailers(direction, headers)),
             Event::BodyEnd {
                 id,
                 direction,
@@ -473,7 +480,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use peekwire_engine::{Direction, Header, Payload, Side};
+    use peekwire_engine::{Header, Payload, Side};
 
     use super::*;
     use crate::body::BodyState;
@@ -560,6 +567,78 @@ mod tests {
             kinds,
             [FlowKind::ConnectFailed, FlowKind::Unused, FlowKind::Tunnel]
         );
+    }
+
+    #[test]
+    fn failures_inside_successful_answers_are_noticed() {
+        let store = Store::default();
+        let post = |id: u64, url: &str, kind: &str, body: &'static str| {
+            let direction = Direction::ToServer;
+            store.record(Event::Request {
+                id: FlowId(id),
+                client: None,
+                method: "POST".into(),
+                uri: url.into(),
+                version: "HTTP/2.0".into(),
+                headers: vec![Header::new("content-type", kind)],
+            });
+            store.record(Event::BodyChunk {
+                id: FlowId(id),
+                direction,
+                data: body.into(),
+            });
+            store.record(Event::BodyEnd {
+                id: FlowId(id),
+                direction,
+                outcome: BodyOutcome::Complete,
+            });
+        };
+        let answer = r#"{"errors":[{"message":"No access"}]}"#;
+        post(
+            1,
+            "https://a/graphql",
+            "application/json",
+            r#"{"query":"query Me{me}"}"#,
+        );
+        store.record(response(1, &[("content-type", "application/json")]));
+        store.record(Event::BodyChunk {
+            id: FlowId(1),
+            direction: Direction::ToClient,
+            data: answer.into(),
+        });
+        store.record(end(1, BodyOutcome::Complete));
+
+        post(2, "https://a/shop.Cart/Add", "application/grpc", "");
+        store.record(response(2, &[("content-type", "application/grpc")]));
+        store.record(end(2, BodyOutcome::Complete));
+        // These come last, whatever the order of events.
+        store.record(Event::Trailers {
+            id: FlowId(2),
+            direction: Direction::ToClient,
+            headers: vec![Header::new("grpc-status", "5")],
+        });
+        // An ordinary answer that has errors as well.
+        post(3, "https://a/", "application/json", "{}");
+        store.record(response(3, &[("content-type", "application/json")]));
+        store.record(Event::BodyChunk {
+            id: FlowId(3),
+            direction: Direction::ToClient,
+            data: answer.into(),
+        });
+        store.record(end(3, BodyOutcome::Complete));
+
+        let flows = store.changes(0, 10).flows;
+        let found: Vec<_> = flows
+            .iter()
+            .map(|flow| (flow.operation.as_deref(), flow.problem.as_deref()))
+            .collect();
+        let expected = [
+            (Some("query Me"), Some("No access")),
+            (None, Some("NOT_FOUND")),
+            (None, None),
+        ];
+        assert_eq!(found, expected);
+        check(&store);
     }
 
     /// The counters must agree with what is really stored.

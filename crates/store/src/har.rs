@@ -21,7 +21,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::{
     body::{Body, BodyState},
     flow::{ContentNote, Flow, FlowKind, Message, Phases, Timing, header},
-    saved::FileError,
+    saved::{FileError, certificate_sent, client_certificate},
     store::ClientInfo,
 };
 
@@ -43,6 +43,11 @@ struct Extra {
     /// The bodies are not whole.
     request_missing: bool,
     response_missing: bool,
+    /// Headers that followed the bodies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    request_trailers: Vec<Pair>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    response_trailers: Vec<Pair>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,6 +63,11 @@ struct Server {
     reused: bool,
     tls_version: Option<String>,
     cipher: Option<String>,
+    /// Whether one was sent, if the server asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_certificate: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy: Option<String>,
 }
 
 /// Write the HTTP and WebSocket flows. Others have no place in HAR and are
@@ -141,12 +151,17 @@ fn entry(flow: &Flow) -> Value {
                 reused: server.opened == Opened::Earlier,
                 tls_version: connection.tls.as_ref().map(|tls| tls.version.clone()),
                 cipher: connection.tls.as_ref().map(|tls| tls.cipher.clone()),
+                client_certificate: (connection.tls.as_ref())
+                    .and_then(|tls| certificate_sent(tls.client_certificate)),
+                proxy: connection.proxy.clone(),
             }
         }),
         request_state: Some(flow.request_body.state),
         response_state: Some(flow.response_body.state),
         request_missing: flow.request_body.is_partial(),
         response_missing: flow.response_body.is_partial(),
+        request_trailers: named(&flow.request_trailers),
+        response_trailers: named(&flow.response_trailers),
     };
     let mut entry = json!({
         "startedDateTime": started.format(&Rfc3339).unwrap_or_default(),
@@ -192,6 +207,26 @@ fn socket_message(flow: &Flow, message: &Message) -> Value {
         "opcode": opcode,
         "data": data,
     })
+}
+
+fn named(headers: &[Header]) -> Vec<Pair> {
+    headers
+        .iter()
+        .map(|h| Pair {
+            name: h.name.clone(),
+            value: String::from_utf8_lossy(&h.value).into_owned(),
+        })
+        .collect()
+}
+
+fn from_named(pairs: Vec<Pair>) -> Vec<Header> {
+    pairs
+        .into_iter()
+        .map(|Pair { name, value }| Header {
+            name,
+            value: value.into(),
+        })
+        .collect()
 }
 
 fn headers(headers: &[Header]) -> Value {
@@ -398,7 +433,7 @@ struct Side {
     error: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Pair {
     name: String,
@@ -500,6 +535,8 @@ impl Entry {
             .map(|status| status as u16)
             .filter(|status| *status > 0);
         flow.error = extra.error.or(response.error.clone());
+        flow.request_trailers = from_named(extra.request_trailers);
+        flow.response_trailers = from_named(extra.response_trailers);
 
         let state = |state: Option<BodyState>| state.unwrap_or(BodyState::Complete);
         let is_socket = kind == FlowKind::WebSocket;
@@ -561,6 +598,8 @@ fn server(known: Option<Server>, ip: Option<String>, phases: &Phases) -> Option<
             reused: phases.connect.is_none(),
             tls_version: None,
             cipher: None,
+            client_certificate: None,
+            proxy: None,
         })
     })?;
     Some(ServerUse {
@@ -577,7 +616,9 @@ fn server(known: Option<Server>, ip: Option<String>, phases: &Phases) -> Option<
                 version,
                 cipher: known.cipher.unwrap_or_default(),
                 handshake: phases.tls.unwrap_or_default(),
+                client_certificate: client_certificate(known.client_certificate),
             }),
+            proxy: known.proxy,
         }),
     })
 }
@@ -595,14 +636,7 @@ impl Side {
     }
 
     fn into_parts(self, state: BodyState, missing: bool) -> (Vec<Header>, Body) {
-        let headers: Vec<_> = self
-            .headers
-            .into_iter()
-            .map(|Pair { name, value }| Header {
-                name,
-                value: value.into(),
-            })
-            .collect();
+        let headers = from_named(self.headers);
         let size = |size: Option<f64>| size.filter(|size| *size >= 0.0).map(|size| size as u64);
         let wire = size(self.body_size).filter(|size| *size > 0);
         let wire = wire.or(size(self.transfer_size));

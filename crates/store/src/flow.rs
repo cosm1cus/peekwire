@@ -8,6 +8,7 @@ use peekwire_core::{DecodeError, decode};
 use peekwire_engine::{
     ClientId, Direction, FlowId, Header, Opened, Payload, ServerUse, Side, TunnelReason,
 };
+use peekwire_protocols::{graphql, problem};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -162,10 +163,17 @@ pub struct Flow {
     pub request_version: String,
     pub request_headers: Vec<Header>,
     pub request_body: Body,
+    /// Headers that followed the body.
+    pub request_trailers: Vec<Header>,
     pub status: Option<u16>,
     pub response_version: String,
     pub response_headers: Vec<Header>,
     pub response_body: Body,
+    pub response_trailers: Vec<Header>,
+    /// What a GraphQL request asks for, such as `query Me`.
+    pub operation: Option<String>,
+    /// A failure reported inside a successful response, as GraphQL and gRPC do.
+    pub problem: Option<String>,
     pub messages: VecDeque<Message>,
     /// Messages removed later to free memory.
     pub messages_evicted: u64,
@@ -202,10 +210,14 @@ impl Flow {
             request_version: String::new(),
             request_headers: Vec::new(),
             request_body: Body::default(),
+            request_trailers: Vec::new(),
             status: None,
             response_version: String::new(),
             response_headers: Vec::new(),
             response_body: Body::default(),
+            response_trailers: Vec::new(),
+            operation: None,
+            problem: None,
             messages: VecDeque::new(),
             messages_evicted: 0,
             error: None,
@@ -228,6 +240,8 @@ impl Flow {
         Self {
             status: self.status,
             error: self.error.clone(),
+            operation: self.operation.clone(),
+            problem: self.problem.clone(),
             ..Self::new(self.id, self.kind, &self.method, self.url.clone())
         }
     }
@@ -248,6 +262,8 @@ impl Flow {
             started: self.timing.started_ms(),
             duration: self.timing.finished.map(|d| d.as_secs_f64() * 1000.0),
             error: self.error.clone(),
+            operation: self.operation.clone(),
+            problem: self.problem.clone(),
             source: self.source.clone(),
             by_rules: !self.rules.is_empty(),
             paused: self.paused.is_some(),
@@ -323,6 +339,14 @@ impl Flow {
         }
     }
 
+    /// Headers that followed the body.
+    pub fn trailers(&self, direction: Direction) -> &[Header] {
+        match direction {
+            Direction::ToServer => &self.request_trailers,
+            Direction::ToClient => &self.response_trailers,
+        }
+    }
+
     pub fn body(&self, direction: Direction) -> &Body {
         match direction {
             Direction::ToServer => &self.request_body,
@@ -356,13 +380,18 @@ impl Flow {
 
     /// Bytes that stay until the flow itself is removed.
     pub(crate) fn metadata_size(&self) -> usize {
-        let headers = self.request_headers.iter().chain(&self.response_headers);
+        let headers = (self.request_headers.iter())
+            .chain(&self.request_trailers)
+            .chain(&self.response_headers)
+            .chain(&self.response_trailers);
         size_of::<Self>()
             + 2 * self.url.len()
             + self
                 .rules
                 .iter()
                 .chain(&self.notes)
+                .chain(&self.operation)
+                .chain(&self.problem)
                 .map(String::len)
                 .sum::<usize>()
             + headers
@@ -418,8 +447,52 @@ impl Flow {
         } else {
             BodyState::Broken
         };
+        self.recognise(direction);
+    }
+
+    pub(crate) fn set_trailers(&mut self, direction: Direction, trailers: Vec<Header>) {
+        match direction {
+            Direction::ToServer => self.request_trailers = trailers,
+            Direction::ToClient => self.response_trailers = trailers,
+        }
+        // They may come after the end of the body.
+        self.recognise(direction);
+    }
+
+    /// Find out what the list shows about the content.
+    pub(crate) fn recognise(&mut self, direction: Direction) {
+        if self.kind != FlowKind::Http {
+            return;
+        }
+        // The proxy waits meanwhile, so no more than a glance.
+        let text = if self.body(direction).data.len() <= MAX_GLANCE {
+            self.raw_content(direction).decode(4 * MAX_GLANCE).data
+        } else {
+            Vec::new()
+        };
+        match direction {
+            Direction::ToServer => {
+                let kind = header(&self.request_headers, "content-type").unwrap_or_default();
+                let kind = kind.to_ascii_lowercase();
+                let found = graphql::operations(&self.method, &self.url, &kind, &text);
+                self.operation = graphql::label(&found);
+            }
+            Direction::ToClient => {
+                self.problem = problem(
+                    &self.response_headers,
+                    &self.response_trailers,
+                    &text,
+                    self.operation.is_some(),
+                )
+                .map(|problem| problem.chars().take(MAX_PROBLEM).collect());
+            }
+        }
     }
 }
+
+/// Bodies above this size are not looked at while recording.
+const MAX_GLANCE: usize = 256 * 1024;
+const MAX_PROBLEM: usize = 500;
 
 pub(crate) fn message_cost(message: &Message) -> usize {
     size_of::<Message>() + message.size()
@@ -464,6 +537,10 @@ pub struct Summary {
     /// Milliseconds, once finished.
     pub duration: Option<f64>,
     pub error: Option<String>,
+    /// What a GraphQL request asks for.
+    pub operation: Option<String>,
+    /// A failure reported inside a successful response.
+    pub problem: Option<String>,
     pub source: Option<Arc<str>>,
     /// Rules did something here.
     pub by_rules: bool,
@@ -495,6 +572,7 @@ mod tests {
                     dns: Some(ms(10)),
                     connect: ms(20),
                     tls: None,
+                    proxy: None,
                 }),
                 opened,
             });

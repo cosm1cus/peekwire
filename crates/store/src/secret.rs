@@ -83,6 +83,11 @@ pub fn hide(flow: &mut Flow) {
     }
     flow.request_headers = hide_headers(&flow.request_headers);
     flow.response_headers = hide_headers(&flow.response_headers);
+    flow.request_trailers = hide_headers(&flow.request_trailers);
+    flow.response_trailers = hide_headers(&flow.response_trailers);
+    if let Some(problem) = &mut flow.problem {
+        *problem = hide_text(problem, "");
+    }
     for message in &mut flow.messages {
         match &mut message.payload {
             Payload::Text(text) => *text = hide_text(text, ""),

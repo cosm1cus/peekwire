@@ -4,8 +4,8 @@ use std::{io::Write, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use peekwire_engine::{
-    BodyOutcome, ClientId, Direction, Event, FlowId, Header, Opened, Payload, Recorder,
-    ServerConnection, ServerUse, Target, TlsSession, TlsSide,
+    BodyOutcome, ClientCertificate, ClientId, Direction, Event, FlowId, Header, Opened, Payload,
+    Recorder, ServerConnection, ServerUse, Target, TlsSession, TlsSide,
 };
 use peekwire_store::{
     ClientInfo, FileError, Flow, FlowKind, Store, is_session, read_har, read_session, secret,
@@ -61,7 +61,9 @@ fn traffic() -> Store {
                     version: "TLSv1.3".into(),
                     cipher: "TLS13_AES_128_GCM_SHA256".into(),
                     handshake: Duration::from_millis(11),
+                    client_certificate: ClientCertificate::Missing,
                 }),
+                proxy: Some("proxy:3128".into()),
             }),
             opened,
         }),
@@ -105,6 +107,11 @@ fn traffic() -> Store {
     events.extend(body(2, up, vec![0, 159, 146, 150]));
     events.push(response(2, 404, vec![], Opened::During));
     events.extend(body(2, down, vec![255, 0, 1]));
+    events.push(Event::Trailers {
+        id: FlowId(2),
+        direction: down,
+        headers: vec![header("x-sum", b"7"), header("x-token", b"t")],
+    });
 
     events.push(request(3, "GET", "https://a.b/fails", vec![]));
     events.push(Event::Failed {
@@ -159,17 +166,26 @@ fn visible(flow: &Flow) -> String {
     let duration = summary.duration.take().unwrap();
     let content = |direction| flow.raw_content(direction).decode(usize::MAX - 1);
     format!(
-        "{summary:#?} {duration:.2} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{summary:#?} {duration:.2} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         flow.request_version,
         flow.request_headers,
         flow.response_headers,
+        flow.response_trailers,
         content(Direction::ToServer),
         content(Direction::ToClient),
         flow.messages
             .iter()
             .map(|m| (m.direction, m.payload.clone(), m.at.as_millis()))
             .collect::<Vec<_>>(),
-        flow.server.as_ref().map(|s| s.connection.address),
+        flow.server.as_ref().map(|s| {
+            let tls = s.connection.tls.as_ref();
+            let certificate = tls.map(|tls| tls.client_certificate);
+            (
+                s.connection.address,
+                s.connection.proxy.clone(),
+                certificate,
+            )
+        }),
         flow.phases().connect.map(|c| c.as_millis()),
         flow.phases().wait.map(|c| c.as_millis()),
     )
@@ -323,6 +339,8 @@ fn nothing_secret_is_left_after_hiding() {
         String::from_utf8(content.data).unwrap(),
         r#"{"token":"HIDDEN","text":"їжак"}"#
     );
+    assert_eq!(flows[1].response_trailers[0].value, "7");
+    assert_eq!(flows[1].response_trailers[1].value, "HIDDEN");
     // Binary bodies stay as they are.
     assert_eq!(flows[1].response_body.data(), [255, 0, 1]);
     let mut file = Vec::new();

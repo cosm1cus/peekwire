@@ -11,6 +11,7 @@ publish.workspace = true
 bytes = "1"
 peekwire-core = { path = "../core" }
 peekwire-engine = { path = "../engine" }
+peekwire-protocols = { path = "../protocols" }
 base64 = "0.23"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
