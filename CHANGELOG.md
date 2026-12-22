@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-23)
 
 - Phones and other devices: scan a code, and a page on the phone shows how to connect it. Each device
   needs your permission.
