@@ -1,9 +1,9 @@
 // Uses the real window on Windows like a person would: sends requests again,
 // edits one, saves and opens files, and asks for traffic like an AI client.
-// node window.mjs <app> <folder for its data> [--ci] [--stay]
+// node window.mjs <app> <new folder for its data> [--ci] [--stay]
 // --ci also uses the clipboard and trusts a certificate, so run it only there.
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -89,8 +89,11 @@ const until = async (what, attempt, tries = 80) => {
   throw new Error(`waited too long for ${what}`);
 };
 
-/** Fill in the file dialog of the app and confirm it, without taking the focus. */
-const answerDialog = (path) =>
+/**
+ * Fill in the file dialog of the app and confirm it: with "messages", which do
+ * not take the focus, or with the "keyboard".
+ */
+const answerDialog = (path, way) =>
   execFileSync("powershell", ["-NoProfile", "-Command", `
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -127,11 +130,24 @@ const answerDialog = (path) =>
       Start-Sleep -Milliseconds 250
     }
     Start-Sleep -Milliseconds 1500
+    if ('${way}' -eq 'keyboard') {
+      Add-Type -AssemblyName System.Windows.Forms
+      $edit.SetFocus()
+      [System.Windows.Forms.SendKeys]::SendWait('^a')
+      [System.Windows.Forms.SendKeys]::SendWait('${path}')
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      exit 0
+    }
     # It fills in its own name while it opens, so make sure that this one stays.
     foreach ($i in 1..15) {
-      # WM_SETTEXT and WM_GETTEXT, then WM_COMMAND with IDOK.
-      [void][Win.Api]::SendMessage($field, 0x0C, [IntPtr]::Zero, '${path}')
+      # Windows Server ignores a name that was only set (WM_SETTEXT), so select
+      # everything (EM_SETSEL) and type over it (WM_CHAR).
+      [void][Win.Api]::PostMessage($field, 0xB1, [IntPtr]::Zero, [IntPtr](-1))
+      foreach ($c in '${path}'.ToCharArray()) {
+        [void][Win.Api]::PostMessage($field, 0x102, [IntPtr][int]$c, [IntPtr]1)
+      }
       Start-Sleep -Milliseconds 400
+      # WM_GETTEXT, then WM_COMMAND with IDOK.
       $now = New-Object System.Text.StringBuilder 1024
       [void][Win.Api]::SendMessage($field, 0x0D, [IntPtr]1024, $now)
       if ($now.ToString() -ne '${path}') { continue }
@@ -143,6 +159,21 @@ const answerDialog = (path) =>
     }
     throw "the dialog stayed open with '$now'"
   `]);
+
+const useDialog = async (open, path, what, done) => {
+  await open();
+  answerDialog(path, "messages");
+  // Only in CI is there nobody else at the keyboard.
+  if (!flags.includes("--ci")) return until(what, done);
+  try {
+    return await until(what, done, 24);
+  } catch {
+    console.log(`using the keyboard for ${what}`);
+    await open();
+    answerDialog(path, "keyboard");
+    return until(what, done);
+  }
+};
 
 try {
   const page = await until("the window", async () => {
@@ -235,18 +266,19 @@ try {
   for (const [format, name] of [["session", "saved.peekwire"], ["HAR", "saved.har"]]) {
     const file = join(data, name);
     const total = Number(/^\d+/.exec(await text(".count"))[0]);
-    rmSync(file, { force: true });
-    await click("File", ".toolbar");
-    await click("Save", ".toolbar");
-    if (format === "HAR") await run(`document.querySelectorAll("[name=format]")[1].click()`);
-    await click("Choose a place", "dialog");
-    answerDialog(file);
-    await until(name, () => existsSync(file));
+    const save = async () => {
+      await click("File", ".toolbar");
+      await click("Save", ".toolbar");
+      if (format === "HAR") await run(`document.querySelectorAll("[name=format]")[1].click()`);
+      await click("Choose a place", "dialog");
+    };
+    await useDialog(save, file, name, () => existsSync(file));
     await sleep(300);
-    await click("File", ".toolbar");
-    await click("Open", ".toolbar");
-    answerDialog(file);
-    const listed = await until(`${name} in the list`, async () => {
+    const open = async () => {
+      await click("File", ".toolbar");
+      await click("Open", ".toolbar");
+    };
+    const listed = await useDialog(open, file, `${name} in the list`, async () => {
       const sidebar = await text(".sidebar");
       return sidebar.includes(name) && sidebar;
     });
