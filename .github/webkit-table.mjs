@@ -52,49 +52,27 @@ const MEASURE = `
       await wait(10);
       latest = Math.max(latest, performance.now() - start - 10);
     }
-    // Temporary: which part of a key press is slow, and is it always?
-    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
-    const steps = async (text, place) => {
-      if (place !== undefined) scroller.scrollTop = place * scroller.scrollHeight;
-      await wait(200);
-      const at = [performance.now()];
-      const lap = () => at.push(performance.now());
-      const scrollTop = Math.round(scroller.scrollTop);
-      set.call(input, text);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      lap();
-      void document.body.offsetHeight;
-      lap();
-      await wait(0);
-      lap();
-      await nextFrame();
-      lap();
-      const spent = at.slice(1).map((time, i) => Math.round(time - at[i]));
-      return [text, scrollTop, "event/layout/timer/frame", ...spent, document.querySelector(".count").textContent].join(" ");
-    };
+    // Temporary: is searching for two letters slow, and what avoids it?
+    const texts = Array.from({ length: 100_000 }, (_, id) => "https://api.shop.example/v2/products?page=" + id);
+    const mime = Array.from({ length: 100_000 }, () => "application/json");
     const parts = [];
-    for (const place of [0, 0.85, 0.85, 1]) {
-      parts.push("-- from " + place);
-      parts.push(await steps("", place), await steps("c", place), await steps("ca", undefined));
-      parts.push(await steps("cart", undefined), await steps("", undefined));
-    }
-    // The same change of height without React or rows.
-    const box = document.createElement("div");
-    box.style.cssText = "position:fixed;inset:0;overflow-y:scroll;background:white";
-    const tall = box.appendChild(document.createElement("div"));
-    document.body.append(box);
-    for (const height of [2600000, 2100000, 160000, 2600000]) {
-      tall.style.height = height + "px";
-      box.scrollTop = height * 0.85;
-      await nextFrame();
+    const time = (name, work) => {
       const start = performance.now();
-      tall.style.height = height * 0.8 + "px";
-      void box.offsetHeight;
-      const layout = performance.now() - start;
-      await nextFrame();
-      parts.push("plain box " + height + ": " + Math.round(layout) + " " + Math.round(performance.now() - start));
+      const found = work();
+      parts.push(name + ": " + Math.round(performance.now() - start) + " ms, " + found);
+    };
+    const count = (list, test) => list.reduce((sum, text) => sum + (test(text) ? 1 : 0), 0);
+    for (const term of ["a", "ca", "zz", "pa", "car", "cart"]) {
+      time("includes " + term, () => count(texts, (text) => text.includes(term)));
+      time("lower+includes " + term, () => count(texts, (text) => text.toLowerCase().includes(term)));
+      time("indexOf " + term, () => count(texts, (text) => text.indexOf(term) >= 0));
+      time("mime includes " + term, () => count(mime, (text) => text.includes(term)));
+      const pattern = new RegExp(term);
+      time("regex " + term, () => count(texts, (text) => pattern.test(text)));
+      const ignoreCase = new RegExp(term, "i");
+      time("regex i " + term, () => count(texts, (text) => ignoreCase.test(text)));
     }
-    box.remove();
+    parts.push(navigator.userAgent);
     done({
       parts,
       typeEach: type.map(Math.round),
