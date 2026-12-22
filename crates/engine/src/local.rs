@@ -211,12 +211,16 @@ Then open Settings, tap Profile Downloaded, and Install.\
 and turn on PeekWire Local CA.</ol>";
 
 const ANDROID: &str = "<ol>\
-<li><b>Proxy.</b> Open Settings, Network &amp; internet, Internet, and edit your network. \
-Under Advanced options, set Proxy to Manual. \
+<li><b>Proxy.</b> It belongs to your Wi-Fi network, and is not under VPN.<br>\
+Samsung: Settings, Connections, Wi-Fi, ⚙ next to your network, View more (or Advanced), Proxy, Manual.<br>\
+Other phones: Settings, Network &amp; internet, Internet, ⚙ next to your network, ✎, Advanced options, Proxy, Manual.<br>\
 Hostname <code>{server}</code>, port <code>{port}</code>. Tap Save.\
 <li><b>Certificate.</b> Tap <a class=button href=/peekwire-ca.crt>Get the certificate</a> to save the file.\
-<li><b>Install it.</b> In Settings, search for “CA certificate”. Tap Install anyway and choose \
-<b>peekwire-ca.crt</b>. The names differ a little between phones.</ol>\
+<li><b>Install it.</b> Android calls it a CA certificate, not a VPN or Wi-Fi certificate.<br>\
+Samsung: Settings, Security and privacy, More security settings, Install from phone storage, CA certificate.<br>\
+Other phones: search for “CA certificate” in Settings.<br>\
+Tap Install anyway and choose <b>peekwire-ca.crt</b>.</ol>\
+<p>The names differ a little between phones.</p>\
 <p>Browsers accept it at once. Other apps do so only if their developer allows certificates that you installed.</p>";
 
 const AFTER: &str =
