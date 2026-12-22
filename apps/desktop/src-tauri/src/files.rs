@@ -81,6 +81,19 @@ pub fn open(window: &WebviewWindow, store: &Store) -> Result<Option<Opened>, Str
     read(&path, store).map(Some)
 }
 
+/// Ask for a file or a folder. Returns its path.
+pub fn choose(window: &WebviewWindow, folder: bool) -> Result<Option<String>, String> {
+    let dialog = window.dialog().file().set_parent(window);
+    let chosen = if folder {
+        dialog.blocking_pick_folder()
+    } else {
+        dialog.blocking_pick_file()
+    };
+    let Some(path) = chosen else { return Ok(None) };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
 fn write(path: &Path, store: &Store, saving: &Saving) -> Result<usize, String> {
     let wanted: Option<HashSet<u64>> = saving.ids.as_ref().map(|ids| ids.iter().copied().collect());
     let ids = store.ids();

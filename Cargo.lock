@@ -3348,6 +3348,7 @@ dependencies = [
 name = "peekwire-desktop"
 version = "0.1.0"
 dependencies = [
+ "peekwire-core",
  "peekwire-engine",
  "peekwire-mcp",
  "peekwire-platform",

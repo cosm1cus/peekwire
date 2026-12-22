@@ -1,15 +1,19 @@
 use std::{sync::Arc, time::Duration};
 
-use peekwire_engine::{Direction, OutgoingRequest};
+use peekwire_core::Rule;
+use peekwire_engine::{Decision, Direction, OutgoingRequest, Paused};
 use peekwire_mcp::Action;
 use peekwire_platform::{SystemProxy, Trust, install_trust, remove_trust};
 use peekwire_store::{Changes, ContentNote, Shell, curl};
 use serde::Serialize;
-use tauri::{AppHandle, State, WebviewWindow, async_runtime::spawn_blocking, ipc::Response};
+use tauri::{
+    AppHandle, State, UserAttentionType, WebviewWindow, async_runtime::spawn_blocking,
+    ipc::Response,
+};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::{
-    dto::{DraftDto, FlowDetail, MessageDto, SendDto},
+    dto::{DraftDto, Edits, FlowDetail, MessageDto, PausedMessage, RulesDto, SendDto, WaitingDto},
     files::{self, Opened, Saving},
     session::Session,
     settings::{AiSettings, RejectedHost},
@@ -289,6 +293,102 @@ pub async fn save_traffic(
 #[tauri::command]
 pub async fn open_traffic(window: WebviewWindow, app: App<'_>) -> Result<Option<Opened>, String> {
     blocking(&app, move |app| files::open(&window, &app.store)).await
+}
+
+#[tauri::command]
+pub fn rules(app: App) -> RulesDto {
+    RulesDto::from(&*app.rules)
+}
+
+/// Returns the id, which is new if it was 0.
+#[tauri::command]
+pub async fn save_rule(app: App<'_>, mut rule: Rule) -> Result<u64, String> {
+    // Whatever the user saves is theirs.
+    rule.by_ai = false;
+    blocking(&app, |app| app.rules.save(rule)).await
+}
+
+#[tauri::command]
+pub async fn delete_rule(app: App<'_>, id: u64) -> Result<(), String> {
+    blocking(&app, move |app| app.rules.delete(id)).await
+}
+
+#[tauri::command]
+pub async fn enable_rules(app: App<'_>, on: bool) -> Result<(), String> {
+    blocking(&app, move |app| app.rules.set_enabled(on)).await
+}
+
+#[tauri::command]
+pub async fn enable_rule(app: App<'_>, id: u64, on: bool) -> Result<(), String> {
+    blocking(&app, move |app| app.rules.set_rule_enabled(id, on)).await
+}
+
+#[tauri::command]
+pub async fn move_rule(app: App<'_>, id: u64, to: usize) -> Result<(), String> {
+    blocking(&app, move |app| app.rules.move_rule(id, to)).await
+}
+
+/// Ask for a file or a folder to answer from.
+#[tauri::command]
+pub async fn choose_path(
+    window: WebviewWindow,
+    app: App<'_>,
+    folder: bool,
+) -> Result<Option<String>, String> {
+    blocking(&app, move |_| files::choose(&window, folder)).await
+}
+
+/// What waits for the user.
+#[tauri::command]
+pub fn waiting(app: App) -> WaitingDto {
+    let paused = app.rules.active().paused();
+    WaitingDto {
+        paused: paused.into_iter().map(Into::into).collect(),
+        approvals: app.approvals.waiting(),
+        rules: app.rules.revision(),
+    }
+}
+
+fn paused(app: &App, id: u64) -> Result<Paused, String> {
+    let paused = app.rules.active().paused();
+    let paused = paused.into_iter().find(|paused| paused.id == id);
+    paused.ok_or_else(|| "the application is no longer waiting for this".to_owned())
+}
+
+#[tauri::command]
+pub fn paused_message(app: App, id: u64) -> Result<PausedMessage, String> {
+    Ok(paused(&app, id)?.into())
+}
+
+/// Let a message go on with these changes. `None` stops it.
+#[tauri::command]
+pub fn resume(app: App, id: u64, edits: Option<Edits>) -> Result<(), String> {
+    let decision = match edits {
+        Some(edits) => edits.apply(paused(&app, id)?),
+        None => Decision::Stop,
+    };
+    app.rules.active().resume(id, decision)
+}
+
+/// Let everything go on as it is.
+#[tauri::command]
+pub fn resume_all(app: App) {
+    let rules = app.rules.active();
+    for paused in rules.paused() {
+        // Whoever gave up in the meantime needs nothing.
+        let _ = rules.resume(paused.id, Decision::Continue);
+    }
+}
+
+#[tauri::command]
+pub fn decide(app: App, id: u64, allow: bool) -> Result<(), String> {
+    app.decide(id, allow)
+}
+
+/// Make the window stand out in the task bar until the user looks at it.
+#[tauri::command]
+pub fn ask_attention(window: WebviewWindow) {
+    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
 }
 
 /// Run work that waits for the operating system without stopping the window.

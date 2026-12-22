@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use peekwire_engine::{Direction, Header, Opened, OutgoingRequest, Payload, TunnelReason};
+use peekwire_core::{Request, Response, Rule};
+use peekwire_engine::{
+    Decision, Direction, Header, Opened, OutgoingRequest, Paused, Payload, RuleBook, TunnelReason,
+};
+use peekwire_mcp::Approval;
 use peekwire_store::{Body, BodyState, Draft, Flow, Message, Phases, Summary};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +28,12 @@ pub struct FlowDetail {
     messages_evicted: u64,
     /// Why a tunnel was not decrypted.
     tunnel: Option<&'static str>,
+    /// The method and address before rules changed them.
+    asked: Option<(String, String)>,
+    /// The rules that did something.
+    rules: Vec<String>,
+    /// What they have to tell.
+    notes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -103,6 +113,12 @@ impl From<&Flow> for FlowDetail {
                 TunnelReason::Rejected => "rejected",
                 TunnelReason::NotHttp => "notHttp",
             }),
+            asked: flow
+                .asked
+                .as_ref()
+                .map(|asked| (asked.method.clone(), asked.url.clone())),
+            rules: flow.rules.clone(),
+            notes: flow.notes.clone(),
         }
     }
 }
@@ -210,16 +226,132 @@ impl SendDto {
         OutgoingRequest {
             method: self.method,
             url: self.url,
-            headers: self
-                .headers
-                .into_iter()
-                .map(|(name, value)| Header {
-                    name,
-                    value: value.into(),
-                })
-                .collect(),
+            headers: from_pairs(self.headers),
             body: original.map_or_else(|| self.body.into(), |original| original.body),
             http1_only: self.http1_only,
         }
+    }
+}
+
+fn from_pairs(headers: Vec<(String, String)>) -> Vec<Header> {
+    let header = |(name, value): (String, String)| Header {
+        name,
+        value: value.into(),
+    };
+    headers.into_iter().map(header).collect()
+}
+
+/// All rules, and what is wrong with them.
+#[derive(Serialize)]
+pub struct RulesDto {
+    enabled: bool,
+    rules: Vec<Rule>,
+    /// Rules that do nothing, with the reason.
+    wrong: Vec<(u64, String)>,
+    /// Why the file with the rules could not be read.
+    problem: Option<String>,
+}
+
+impl From<&RuleBook> for RulesDto {
+    fn from(book: &RuleBook) -> Self {
+        let set = book.list();
+        Self {
+            enabled: set.enabled,
+            rules: set.rules,
+            wrong: book.wrong(),
+            problem: book.problem(),
+        }
+    }
+}
+
+/// What needs the user.
+#[derive(Serialize)]
+pub struct WaitingDto {
+    pub paused: Vec<PausedDto>,
+    pub approvals: Vec<Approval>,
+    /// Changes together with the rules, which AI clients can do, too.
+    pub rules: u64,
+}
+
+/// A message at a breakpoint, without its content.
+#[derive(Serialize)]
+pub struct PausedDto {
+    id: u64,
+    flow: u64,
+    rule: String,
+    response: bool,
+    method: String,
+    url: String,
+}
+
+impl From<Paused> for PausedDto {
+    fn from(paused: Paused) -> Self {
+        Self {
+            id: paused.id,
+            flow: paused.flow.0,
+            rule: paused.rule,
+            response: paused.response.is_some(),
+            method: paused.request.method,
+            url: paused.request.url,
+        }
+    }
+}
+
+/// The content of a message at a breakpoint.
+#[derive(Serialize)]
+pub struct PausedMessage {
+    /// Only for responses.
+    status: Option<u16>,
+    headers: Vec<(String, String)>,
+    /// `None` if it cannot be shown as text.
+    body: Option<String>,
+}
+
+impl From<Paused> for PausedMessage {
+    fn from(paused: Paused) -> Self {
+        let status = paused.response.as_ref().map(|response| response.status);
+        let (list, body) = match paused.response {
+            Some(response) => (response.headers, response.body),
+            None => (paused.request.headers, paused.request.body),
+        };
+        Self {
+            status,
+            headers: headers(&list),
+            body: body.or_else(|| (!paused.opaque_body).then(String::new)),
+        }
+    }
+}
+
+/// What the user did to a message at a breakpoint. Fields are `None` if they
+/// were left as they are.
+#[derive(Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Edits {
+    method: Option<String>,
+    url: Option<String>,
+    status: Option<u16>,
+    headers: Option<Vec<(String, String)>>,
+    body: Option<String>,
+}
+
+impl Edits {
+    pub fn apply(self, paused: Paused) -> Decision {
+        if self == Self::default() {
+            return Decision::Continue;
+        }
+        if let Some(response) = paused.response {
+            return Decision::Response(Response {
+                status: self.status.unwrap_or(response.status),
+                headers: self.headers.map_or(response.headers, from_pairs),
+                body: self.body.or(response.body),
+            });
+        }
+        let request = paused.request;
+        Decision::Request(Request {
+            method: self.method.unwrap_or(request.method),
+            url: self.url.unwrap_or(request.url),
+            headers: self.headers.map_or(request.headers, from_pairs),
+            body: self.body.or(request.body),
+        })
     }
 }

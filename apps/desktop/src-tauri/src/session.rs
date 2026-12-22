@@ -13,13 +13,14 @@ use std::{
         mpsc,
     },
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use peekwire_engine::{
     CertAuthority, Event, HostList, ProxyConfig, ProxyHandle, Recorder, Rejection, Rejections,
-    Sender, start,
+    RuleBook, Rules, Sender, start,
 };
-use peekwire_mcp::{Access, Action, ProxyState, Server};
+use peekwire_mcp::{Access, Action, Approvals, ProxyState, Server};
 use peekwire_platform::{
     Guard, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
     replace_token, trust,
@@ -43,6 +44,9 @@ pub struct Session {
     pub dir: PathBuf,
     pub ca: Arc<CertAuthority>,
     pub store: Arc<Store>,
+    pub rules: Arc<RuleBook>,
+    /// What AI clients want to do.
+    pub approvals: Arc<Approvals>,
     bypass: Arc<HostList>,
     rejections: Arc<Rejections>,
     /// Hosts that AI clients may see.
@@ -81,6 +85,8 @@ impl Session {
         Ok(Self {
             ca: Arc::new(load_or_create_ca(&dir)?),
             store: Arc::default(),
+            rules: Arc::new(RuleBook::open(&dir, Arc::new(Rules::default()))),
+            approvals: Arc::default(),
             bypass,
             rejections,
             ai_hosts,
@@ -130,6 +136,7 @@ impl Session {
         config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         config.bypass = self.bypass.clone();
         config.rejections = self.rejections.clone();
+        config.rules = self.rules.active().clone();
 
         let (clients, new_clients) = mpsc::channel();
         let store = self.store.clone();
@@ -254,13 +261,19 @@ impl Session {
             old.shutdown().await;
         }
         self.ai_hosts.set(settings.hosts);
+        // They were asked for under other settings.
+        self.approvals.clear();
         if !settings.enabled {
             return;
         }
         let (state, log) = (Arc::downgrade(self), Arc::downgrade(self));
+        let sender = Arc::downgrade(self);
         let access = Access {
             store: self.store.clone(),
             hosts: self.ai_hosts.clone(),
+            rules: self.rules.clone(),
+            sender: Box::new(move || sender.upgrade().ok_or("PeekWire is closing")?.sender()),
+            approvals: self.approvals.clone(),
             state: Box::new(move || {
                 let Some(session) = state.upgrade() else {
                     return ProxyState::default();
@@ -295,6 +308,21 @@ impl Session {
             let token = load_or_create_token(&self.dir).map_err(|e| e.to_string())?;
             Ok((url, token))
         }))
+    }
+
+    /// Let an AI client do what it asked for, or not.
+    pub fn decide(&self, id: u64, allow: bool) -> Result<(), String> {
+        let approval = self.approvals.decide(id, allow)?;
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.log_ai(Action {
+            time: time.unwrap_or_default().as_millis() as u64,
+            client: approval.client,
+            tool: if allow { "allowed" } else { "denied" }.to_owned(),
+            arguments: approval.title,
+            ok: allow,
+            size: 0,
+        });
+        Ok(())
     }
 
     fn log_ai(&self, action: Action) {

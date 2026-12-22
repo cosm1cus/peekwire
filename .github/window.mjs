@@ -1,5 +1,6 @@
 // Uses the real window on Windows like a person would: sends requests again,
-// edits one, saves and opens files, and asks for traffic like an AI client.
+// edits one, saves and opens files, makes rules, stops at a breakpoint, and
+// works like an AI client that needs permission.
 // node window.mjs <app> <new folder for its data> [--ci] [--stay]
 // --ci also uses the clipboard and trusts a certificate, so run it only there.
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
@@ -64,7 +65,7 @@ const check = (name, passed, detail = "") => {
 };
 
 /** Through the proxy, like a program that was told to use it. */
-const ask = (method, path, body) =>
+const ask = (method, path, body, wanted = "status") =>
   new Promise((done, failed) => {
     const request = http.request(
       {
@@ -74,7 +75,11 @@ const ask = (method, path, body) =>
         path: `http://127.0.0.1:${ORIGIN}${path}`,
         headers: { Authorization: "Bearer topsecrettoken", "Content-Type": "application/json" },
       },
-      (response) => response.resume().on("end", () => done(response.statusCode)),
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => done(wanted === "text" ? Buffer.concat(chunks).toString() : response.statusCode));
+      },
     );
     request.on("error", failed);
     request.end(body);
@@ -341,9 +346,64 @@ try {
     });
     return response.text();
   };
+  // Answer the products from a text, starting from a real request.
+  const products = (query) => ask("GET", `/api/products?${query}`, undefined, "text");
+  await products("real");
+  await choose("/api/products?real");
+  await click("Rule", ".detail-head");
+  await click("Map Local", ".detail-head");
+  const suggested = await until("the suggested text", () =>
+    run(`document.querySelector("[aria-label='Text of the body']")?.value`),
+  );
+  check("Map Local begins with the real answer", suggested.includes("Чай"), suggested);
+  await fill("[aria-label='Text of the body']", '{"items":"mapped"}');
+  await picture("rule");
+  await click("Save", ".rules");
+  await until("the closed dialog", async () => !(await run(`Boolean(document.querySelector("dialog"))`)));
+  check("the rule answers", (await products("mapped")) === '{"items":"mapped"}');
+  await choose("/api/products?mapped");
+  await until("the applied rule", async () => (await text(".by-rules")).includes("Map Local"));
+
+  // Change an order at a breakpoint.
+  await click("Rules", ".toolbar");
+  await click("New rule", ".rules");
+  await click("Breakpoint", ".rules [role=menu]");
+  await fill(".rules .code-input", `127.0.0.1:${ORIGIN}/api/orders`);
+  await run(`document.querySelectorAll(".rules fieldset input")[1].click()`);
+  await click("Save", ".rules");
+  await until("both rules", async () => (await run(`document.querySelectorAll(".rules .rule").length`)) === 2);
+  await picture("rules");
+  await click("Close", ".rules");
+  const order = ask("POST", "/api/orders", '{"quantity":"three"}');
+  await click("Review", ".waiting");
+  await fill(".composer label:nth-of-type(2) textarea", '{"quantity":3}');
+  await picture("breakpoint");
+  await click("Continue", ".composer");
+  check("the changed order succeeds", (await order) === 201, await order);
+  check("the server got the change", seen.at(-1)[2] === '{"quantity":3}', seen.at(-1)[2]);
+  await until("nothing to wait for", async () => (await text(".waiting")) === "");
+
   const answer = await tool("find_requests", {});
   check("AI clients find requests", answer.includes("/api/orders"), answer);
   check("AI clients see no secrets", secrets.every((secret) => !answer.includes(secret)));
+
+  // Nothing changes before the user has agreed.
+  const rule = {
+    name: "From AI",
+    url: `127.0.0.1:${ORIGIN}/api/products`,
+    action: { kind: "rewrite", edits: [{ on: "response", change: "setBody", value: "by AI" }] },
+  };
+  const list = async () => JSON.stringify(await tool("list_rules", {}));
+  for (const [choice, expected] of [["Deny", false], ["Allow", true]]) {
+    const saved = tool("save_rule", rule);
+    await until("the question", async () => (await text("dialog")).includes("From AI"));
+    check(`before "${choice}", there is no rule`, !(await list()).includes("From AI"));
+    if (expected) await picture("approval");
+    await click(choice, "dialog");
+    const result = await saved;
+    check(`after "${choice}", there is ${expected ? "a" : "no"} rule`, (await list()).includes("From AI") === expected, result);
+  }
+  check("both rules work together", (await products("both")) === "by AI");
   await click("AI access");
   await until("the log", async () => (await text(".log")).includes("find_requests"));
   await picture("ai");

@@ -2,7 +2,10 @@
 // `?rows=100000` fills the list, `?rate=50` sets the new requests per second,
 // `?empty` starts as on the first day.
 
-import type { Backend, BodyInfo, FlowDetail, Message, Status, Summary, Trust } from "./api";
+import type {
+  Approval, Backend, BodyInfo, FlowDetail, Message, Paused, Rules, Status, Summary, Trust,
+} from "./api";
+import { newAction, newRule } from "./rules";
 
 const HOSTS: [string, string, string[]][] = [
   ["api.shop.example", "chrome", ["/v2/cart", "/v2/products?page=2&sort=price", "/v2/session"]],
@@ -20,7 +23,7 @@ function invent(id: number, started: number): Summary {
   const base = {
     id, host, app, started,
     kind: "http" as const, method: "GET", url: `https://${host}${path}`,
-    status: 200, requestSize: 0, messages: 0, error: null, source: null,
+    status: 200, requestSize: 0, messages: 0, error: null, source: null, byRules: id % 17 === 0, paused: false,
     responseSize: (id * 7919) % 180_000, duration: 8 + ((id * 37) % 900),
   };
   if (id % 41 === 0) {
@@ -82,6 +85,29 @@ export function demo(params: URLSearchParams): Backend {
     systemProxy: !empty, systemProxySupported: true,
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
   };
+  const rules: Rules = {
+    enabled: true, wrong: [], problem: null,
+    rules: empty ? [] : [
+      { ...newRule({ kind: "mapRemote", to: "http://localhost:3000" }, "api.shop.example/v2/*"), id: 1, name: "Local API" },
+      { ...newRule(newAction("rewrite"), "*.shop.example"), id: 2, byAi: true },
+      { ...newRule(newAction("rewrite"), "cdn.shop.example"), id: 3, enabled: false },
+      { ...newRule(newAction("breakpoint"), "api.shop.example/v2/cart"), id: 4 },
+    ],
+  };
+  let revision = 0;
+  let paused: Paused[] = params.has("paused")
+    ? [1, 2, 3].map((id) => ({
+        id, flow: id, rule: "Breakpoint", response: id === 2, method: "POST", url: `https://api.shop.example/v2/cart?n=${id}`,
+      }))
+    : [];
+  let approvals: Approval[] = params.has("approve")
+    ? [{
+        id: 1, client: "claude-code/2.1", title: "Add the rule Script \u201cFix the price\u201d",
+        details: "For: api.shop.example/v2/cart\nScript:\nfunction onResponse(response) {\n  response.body = response.body.replace('12', '13');\n}",
+        warning: "A script sees everything in the requests it is about, including passwords and tokens that are otherwise hidden from AI. Read it before you allow it.",
+      }]
+    : [];
+  const rule = (id: number) => rules.rules.find((rule) => rule.id === id)!;
   if (rate > 0) {
     setInterval(() => {
       const count = Math.max(1, Math.round(rate / 10));
@@ -132,6 +158,9 @@ export function demo(params: URLSearchParams): Backend {
           receive: flow.status ? total * 0.3 : null,
         },
         messagesEvicted: 0, tunnel: flow.kind === "tunnel" ? pick(["rejected", "bypassed", "notHttp"] as const, id) : null,
+        asked: flow.byRules ? ["GET", "https://api.shop.example/v1/old"] : null,
+        rules: flow.byRules ? ["Map Remote \u201cLocal API\u201d", "Script"] : [],
+        notes: flow.byRules ? ["Script: price was 12"] : [],
       };
     },
     async body(id, request) {
@@ -206,5 +235,33 @@ export function demo(params: URLSearchParams): Backend {
       for (let i = 0; i < 20; i++) flows.push({ ...invent(next++, now - 86_400_000), source: "traffic.har" });
       return { count: 20, first, damaged: false };
     },
+    rules: async () => structuredClone(rules),
+    async saveRule(saved) {
+      if (!saved.match.url) throw "enter an address, such as api.example.com/users/*";
+      const known = rules.rules.findIndex((rule) => rule.id === saved.id);
+      if (known >= 0) rules.rules[known] = { ...saved, byAi: false };
+      else rules.rules.push({ ...saved, id: Math.max(0, ...rules.rules.map((r) => r.id)) + 1 });
+      revision++;
+      return saved.id;
+    },
+    deleteRule: (id) => after(() => { rules.rules = rules.rules.filter((rule) => rule.id !== id); revision++; }),
+    enableRules: (on) => after(() => { rules.enabled = on; revision++; }),
+    enableRule: (id, on) => after(() => { rule(id).enabled = on; revision++; }),
+    moveRule: (id, to) => after(() => {
+      const moved = rule(id);
+      rules.rules = rules.rules.filter((rule) => rule !== moved);
+      rules.rules.splice(to, 0, moved);
+      revision++;
+    }),
+    choosePath: async (folder) => (folder ? "C:\\mocks" : "C:\\mocks\\cart.json"),
+    waiting: async () => structuredClone({ paused, approvals, rules: revision }),
+    pausedMessage: async (id) => ({
+      status: id === 2 ? 200 : null, body: '{"made": "up"}',
+      headers: [["content-type", "application/json"], ["x-made", "up"]],
+    }),
+    resume: (id) => after(() => { paused = paused.filter((p) => p.id !== id); }),
+    resumeAll: () => after(() => { paused = []; }),
+    decide: (id) => after(() => { approvals = approvals.filter((a) => a.id !== id); }),
+    askAttention: async () => {},
   };
 }

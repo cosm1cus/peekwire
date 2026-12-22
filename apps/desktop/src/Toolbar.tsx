@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 import type { Actions } from "./App";
-import type { Backend, Status, Trust } from "./api";
+import type { Backend, Rules, Status, Trust } from "./api";
 import type { Category, Query } from "./filter";
 import { Menu } from "./Menu";
 
@@ -22,6 +22,7 @@ interface Props {
   actions: Actions;
   status: Status | null;
   trust: Trust | null;
+  rules: Rules | null;
   query: Query;
   onQuery(query: Query): void;
   filterInput: RefObject<HTMLInputElement | null>;
@@ -30,12 +31,14 @@ interface Props {
   onSave(): void;
   onCompose(): void;
   onAi(): void;
+  onRules(): void;
 }
 
 export function Toolbar(props: Props) {
   const { backend, actions, status, trust, query, onQuery } = props;
   const paused = status?.paused ?? false;
   const on = status?.systemProxy ?? false;
+  const rules = props.rules?.enabled ? props.rules.rules.filter((rule) => rule.enabled).length : 0;
   return (
     <header className="toolbar">
       <button
@@ -87,8 +90,16 @@ export function Toolbar(props: Props) {
           </button>
         )}
         <button
+          className={rules > 0 ? "ai on" : "ai"}
+          title="Block, map, rewrite, script, stop or slow down requests"
+          onClick={props.onRules}
+        >
+          <i aria-hidden="true" />
+          Rules{rules > 0 && ` ${rules}`}
+        </button>
+        <button
           className={status?.ai.url ? "ai on" : "ai"}
-          title="Let an AI assistant read the recorded traffic"
+          title="Let an AI assistant work with the recorded traffic"
           onClick={props.onAi}
         >
           <i aria-hidden="true" />

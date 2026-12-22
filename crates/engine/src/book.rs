@@ -25,6 +25,8 @@ struct State {
     /// The highest id so far. Ids are not used again, so that nobody changes
     /// another rule by mistake.
     last_id: u64,
+    /// Grows with every change.
+    revision: u64,
     /// Rules that cannot be used, with the reason.
     wrong: Vec<(u64, String)>,
     /// Why the file could not be read.
@@ -52,6 +54,7 @@ impl RuleBook {
             path,
             state: Mutex::new(State {
                 last_id: set.rules.iter().map(|rule| rule.id).max().unwrap_or(0),
+                revision: 0,
                 wrong: active.set(&set),
                 set,
                 problem,
@@ -79,6 +82,11 @@ impl RuleBook {
         self.lock().wrong.clone()
     }
 
+    /// Another number means that something changed.
+    pub fn revision(&self) -> u64 {
+        self.lock().revision
+    }
+
     /// Why there are no rules, although there were some.
     pub fn problem(&self) -> Option<String> {
         self.lock().problem.clone()
@@ -100,6 +108,7 @@ impl RuleBook {
         state.wrong = self.active.set(&set);
         state.set = set;
         state.problem = None;
+        state.revision += 1;
         Ok(result)
     }
 

@@ -178,6 +178,7 @@ const Row = memo(function Row({ flow, top, selected, onSelect }: RowProps) {
 });
 
 export function StatusLabel({ flow }: { flow: Summary }) {
+  if (flow.paused) return <b className="status paused">Paused</b>;
   if (flow.status !== null) {
     return <b className={`status s${Math.floor(flow.status / 100)}`}>{flow.status}</b>;
   }

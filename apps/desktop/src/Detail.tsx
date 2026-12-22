@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
-import type { Backend, FlowDetail, PhaseName, RejectedHost, Summary } from "./api";
+import type { Backend, FlowDetail, PhaseName, RejectedHost, RuleKind, Summary } from "./api";
 import { BodyView } from "./BodyView";
 import { duration, size } from "./format";
 import { Menu } from "./Menu";
 import { Messages } from "./Messages";
+import { KINDS } from "./rules";
 import { StatusLabel } from "./Table";
 
 interface Props {
@@ -17,6 +18,10 @@ interface Props {
   onRun(work: () => Promise<void>): void;
   onRepeat(): void;
   onEdit(): void;
+  /** Begin a rule about this request. */
+  onRule(detail: FlowDetail, kind: RuleKind): void;
+  /** Look at it while it waits at a breakpoint. */
+  onReview(): void;
   onClose(): void;
 }
 
@@ -46,6 +51,7 @@ export function Detail(props: Props) {
       setTimeout(() => setCopied(false), 1500);
     });
   const isHttp = flow.kind === "http";
+  const canHaveRules = isHttp || flow.kind === "webSocket";
 
   return (
     <section className="detail" style={{ height }} aria-label="Details">
@@ -62,6 +68,17 @@ export function Detail(props: Props) {
               Edit
             </button>
           </>
+        )}
+        {flow.paused && (
+          <button className="primary" onClick={props.onReview}>
+            Review
+          </button>
+        )}
+        {canHaveRules && detail && (
+          <Menu
+            label="Rule"
+            items={KINDS.map(([kind, name]) => [name, () => props.onRule(detail, kind)])}
+          />
         )}
         <Menu
           label={copied ? "Copied" : "Copy"}
@@ -103,6 +120,7 @@ function Content({ backend, ...props }: ExplanationProps & Pick<Props, "backend"
   return (
     <>
       <Facts detail={detail} />
+      <ByRules detail={detail} />
       <Explanation {...props} />
       {hasExchange && (
         <div className="sides">
@@ -159,6 +177,27 @@ function Facts({ detail }: { detail: FlowDetail }) {
           .filter(Boolean)
           .join("  ·  ")}
       </p>
+    </div>
+  );
+}
+
+/** What rules did here, and what they have to tell. */
+function ByRules({ detail }: { detail: FlowDetail }) {
+  const { asked, rules, notes } = detail;
+  if (rules.length === 0 && notes.length === 0) return null;
+  return (
+    <div className="by-rules">
+      {rules.length > 0 && (
+        <p>
+          <b>Rules</b> {rules.join("  ·  ")}
+        </p>
+      )}
+      {asked && (
+        <p>
+          <b>Asked for</b> <code>{asked.join(" ")}</code>
+        </p>
+      )}
+      {notes.length > 0 && <pre>{notes.join("\n")}</pre>}
     </div>
   );
 }

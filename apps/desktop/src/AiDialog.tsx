@@ -70,9 +70,9 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
           </button>
         </div>
         <p>
-          An AI assistant on this computer can find requests, wait for them and explain failures. It
-          cannot send or change anything. Cookies, and tokens and passwords that PeekWire recognises, are
-          hidden from it.
+          An AI assistant on this computer can find requests, wait for them and explain failures.
+          Before it sends a request or changes a rule, PeekWire asks you. Cookies, and tokens and
+          passwords that PeekWire recognises, are hidden from it.
         </p>
         {(error ?? ai.error) && (
           <p className="error" role="alert">

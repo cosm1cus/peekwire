@@ -31,6 +31,10 @@ export interface Summary {
   error: string | null;
   /** The file it was opened from. */
   source: string | null;
+  /** Rules did something here. */
+  byRules: boolean;
+  /** Waits at a breakpoint. */
+  paused: boolean;
 }
 
 export interface Changes {
@@ -69,6 +73,10 @@ export interface FlowDetail extends Summary {
   phases: Record<PhaseName, number | null>;
   messagesEvicted: number;
   tunnel: "bypassed" | "rejected" | "notHttp" | null;
+  /** The method and address before rules changed them. */
+  asked: [string, string] | null;
+  rules: string[];
+  notes: string[];
 }
 
 export interface Message {
@@ -130,6 +138,110 @@ export interface Opened {
   damaged: boolean;
 }
 
+/** One change of a rewrite rule. Only the fields that belong to `change` are set. */
+export interface Edit {
+  on: "request" | "response";
+  change: ChangeKind;
+  name?: string;
+  value?: string;
+  find?: string;
+  regex?: boolean;
+  status?: number;
+}
+
+export type ChangeKind =
+  | "setHeader"
+  | "addHeader"
+  | "removeHeader"
+  | "setMethod"
+  | "setQuery"
+  | "removeQuery"
+  | "replaceInUrl"
+  | "setStatus"
+  | "setBody"
+  | "replaceInBody";
+
+export type RuleAction =
+  | { kind: "allow" }
+  | { kind: "block" }
+  | { kind: "noCache" }
+  | { kind: "mapRemote"; to: string }
+  | {
+      kind: "mapLocal";
+      status: number;
+      headers: [string, string][];
+      body: { text: string } | { file: string };
+    }
+  | { kind: "rewrite"; edits: Edit[] }
+  | { kind: "script"; source: string }
+  | { kind: "breakpoint"; request: boolean; response: boolean }
+  | { kind: "dns"; address: string }
+  | { kind: "throttle"; delayMs: number; downloadKbps: number; uploadKbps: number };
+
+export type RuleKind = RuleAction["kind"];
+
+export type Rule = RuleAction & {
+  /** 0 for a rule that was not saved yet. */
+  id: number;
+  name: string;
+  enabled: boolean;
+  match: { url: string; regex: boolean; methods: string[] };
+  byAi: boolean;
+};
+
+export interface Rules {
+  enabled: boolean;
+  rules: Rule[];
+  /** Rules that do nothing, with the reason. */
+  wrong: [id: number, reason: string][];
+  /** Why the file with the rules could not be read. */
+  problem: string | null;
+}
+
+/** A message at a breakpoint. */
+export interface Paused {
+  id: number;
+  flow: number;
+  rule: string;
+  /** The response waits, not the request. */
+  response: boolean;
+  method: string;
+  url: string;
+}
+
+export interface PausedMessage {
+  status: number | null;
+  headers: [string, string][];
+  /** `null` if it cannot be shown as text. */
+  body: string | null;
+}
+
+/** What is left out stays as it is. */
+export interface PausedEdits {
+  method?: string;
+  url?: string;
+  status?: number;
+  headers?: [string, string][];
+  body?: string;
+}
+
+/** Something an AI client may only do if the user agrees. */
+export interface Approval {
+  id: number;
+  client: string;
+  title: string;
+  details: string;
+  warning: string | null;
+}
+
+/** What needs the user. */
+export interface Waiting {
+  paused: Paused[];
+  approvals: Approval[];
+  /** Another number means that the rules changed. */
+  rules: number;
+}
+
 export interface Status {
   version: string;
   address: string | null;
@@ -179,6 +291,24 @@ export interface Backend {
   /** `null` if the user chose no file. */
   saveTraffic(saving: Saving): Promise<number | null>;
   openTraffic(): Promise<Opened | null>;
+  rules(): Promise<Rules>;
+  /** Returns the id. */
+  saveRule(rule: Rule): Promise<number>;
+  deleteRule(id: number): Promise<void>;
+  enableRules(on: boolean): Promise<void>;
+  enableRule(id: number, on: boolean): Promise<void>;
+  /** Put a rule at this place in the list. */
+  moveRule(id: number, to: number): Promise<void>;
+  /** `null` if the user chose nothing. */
+  choosePath(folder: boolean): Promise<string | null>;
+  waiting(): Promise<Waiting>;
+  pausedMessage(id: number): Promise<PausedMessage>;
+  /** `null` stops the message, and the application gets an error. */
+  resume(id: number, edits: PausedEdits | null): Promise<void>;
+  resumeAll(): Promise<void>;
+  decide(id: number, allow: boolean): Promise<void>;
+  /** Make the window stand out until the user looks at it. */
+  askAttention(): Promise<void>;
 }
 
 const NOTES: BodyNote[] = ["whole", "cut", "damaged", "encoded"];
@@ -210,6 +340,19 @@ const tauri: Backend = {
   copyCurl: (id, powerShell) => invoke("copy_curl", { id, powerShell }),
   saveTraffic: (saving) => invoke("save_traffic", { saving }),
   openTraffic: () => invoke("open_traffic"),
+  rules: () => invoke("rules"),
+  saveRule: (rule) => invoke("save_rule", { rule }),
+  deleteRule: (id) => invoke("delete_rule", { id }),
+  enableRules: (on) => invoke("enable_rules", { on }),
+  enableRule: (id, on) => invoke("enable_rule", { id, on }),
+  moveRule: (id, to) => invoke("move_rule", { id, to }),
+  choosePath: (folder) => invoke("choose_path", { folder }),
+  waiting: () => invoke("waiting"),
+  pausedMessage: (id) => invoke("paused_message", { id }),
+  resume: (id, edits) => invoke("resume", { id, edits }),
+  resumeAll: () => invoke("resume_all"),
+  decide: (id, allow) => invoke("decide", { id, allow }),
+  askAttention: () => invoke("ask_attention"),
 };
 
 /** In a browser, during development and in demo builds, invented traffic takes the place of the real one. */

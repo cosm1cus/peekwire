@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AiDialog } from "./AiDialog";
-import type { Backend, Status, Trust } from "./api";
+import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Trust, Waiting } from "./api";
+import { ApprovalDialog } from "./ApprovalDialog";
 import { Composer } from "./Composer";
 import { Detail } from "./Detail";
 import { EMPTY_QUERY } from "./filter";
+import { PausedDialog } from "./PausedDialog";
+import { addressOf, likeResponse, newAction, newRule } from "./rules";
+import { RulesDialog } from "./RulesDialog";
 import { SaveDialog } from "./SaveDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Setup } from "./Setup";
@@ -19,7 +23,15 @@ export interface Actions {
   busy: boolean;
 }
 
-type Open = "settings" | "ai" | "save" | { compose: number | null };
+type Open =
+  | { dialog: "settings" | "ai" | "save" }
+  | { dialog: "compose"; from: number | null }
+  | { dialog: "rules"; edit: Rule | null }
+  | { dialog: "paused"; first: number };
+
+const NOTHING: Waiting = { paused: [], approvals: [], rules: 0 };
+/** Longer answers are cut before they go into a rule. */
+const MAX_LOCAL = 4 * 1024 * 1024;
 
 export function App({ backend }: { backend: Backend }) {
   const [traffic] = useState(() => new Traffic());
@@ -30,6 +42,10 @@ export function App({ backend }: { backend: Backend }) {
   const [open, setOpen] = useState<Open | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rules, setRules] = useState<Rules | null>(null);
+  const [waiting, setWaiting] = useState(NOTHING);
+  /** Up to this one, the user wants to decide later. */
+  const [putOff, setPutOff] = useState(0);
   const filterInput = useRef<HTMLInputElement>(null);
   const detail = useSplit("detail-height", 340, 140, "y");
   const sidebar = useSplit("sidebar-width", 220, 140, "x");
@@ -59,6 +75,34 @@ export function App({ backend }: { backend: Backend }) {
     void traffic.follow(backend, stop.signal);
     return () => stop.abort();
   }, [backend, traffic]);
+
+  useEffect(() => {
+    let stopped = false;
+    let last = JSON.stringify(NOTHING);
+    let newest = 0;
+    const look = async () => {
+      while (!stopped) {
+        const found = await backend.waiting().catch(() => NOTHING);
+        const text = JSON.stringify(found);
+        if (text !== last && !stopped) {
+          last = text;
+          setWaiting(found);
+          const id = found.approvals.at(-1)?.id ?? 0;
+          if (id > newest && !document.hasFocus()) void backend.askAttention();
+          newest = Math.max(newest, id);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    };
+    void look();
+    return () => {
+      stopped = true;
+    };
+  }, [backend]);
+
+  useEffect(() => {
+    void backend.rules().then(setRules);
+  }, [backend, waiting.rules]);
 
   // Other programs can change the system proxy and the certificates, too.
   useEffect(() => {
@@ -93,6 +137,26 @@ export function App({ backend }: { backend: Backend }) {
     setSelected(id);
   };
 
+  const settings = () => setOpen({ dialog: "settings" });
+  const editRule = (edit: Rule | null) => setOpen({ dialog: "rules", edit });
+
+  /** Begin a rule about this request. */
+  const ruleFor = (detail: FlowDetail, kind: RuleKind) =>
+    run(async () => {
+      const url = kind === "dns" ? detail.host : addressOf(detail);
+      let action = newAction(kind);
+      if (action.kind === "mapLocal" && detail.status !== null) {
+        const body = await backend.body(detail.id, false, MAX_LOCAL);
+        // What is not text has to come from a file.
+        const text = body.data.includes(0) ? "" : new TextDecoder().decode(body.data);
+        action = likeResponse(detail, text);
+      }
+      editRule(newRule(action, url));
+    });
+
+  const [approval] = waiting.approvals;
+  const [firstPaused] = waiting.paused;
+
   const openFile = () =>
     run(async () => {
       const opened = await backend.openTraffic();
@@ -118,11 +182,13 @@ export function App({ backend }: { backend: Backend }) {
         query={view.query}
         onQuery={(query) => traffic.setQuery(query)}
         filterInput={filterInput}
-        onSettings={() => setOpen("settings")}
+        rules={rules}
+        onRules={() => editRule(null)}
+        onSettings={settings}
         onOpen={() => void openFile()}
-        onSave={() => setOpen("save")}
-        onCompose={() => setOpen({ compose: null })}
-        onAi={() => setOpen("ai")}
+        onSave={() => setOpen({ dialog: "save" })}
+        onCompose={() => setOpen({ dialog: "compose", from: null })}
+        onAi={() => setOpen({ dialog: "ai" })}
       />
       {(notice ?? status?.error) && (
         <div className="notice" role="alert">
@@ -130,8 +196,29 @@ export function App({ backend }: { backend: Backend }) {
           {notice ? (
             <button onClick={() => setNotice(null)}>Dismiss</button>
           ) : (
-            <button onClick={() => setOpen("settings")}>Change port</button>
+            <button onClick={settings}>Change port</button>
           )}
+        </div>
+      )}
+      {approval && (
+        <div className="waiting" role="status">
+          <span>
+            <b>{approval.client}</b> asks for permission: {approval.title}
+          </span>
+          <button onClick={() => setPutOff(approval.id - 1)}>Decide</button>
+        </div>
+      )}
+      {firstPaused && (
+        <div className="waiting" role="status">
+          <span>
+            {waiting.paused.length === 1
+              ? `1 message waits at a breakpoint: ${firstPaused.method} ${firstPaused.url}`
+              : `${waiting.paused.length} messages wait at breakpoints`}
+          </span>
+          <button onClick={() => setOpen({ dialog: "paused", first: firstPaused.id })}>
+            Review
+          </button>
+          <button onClick={() => void run(() => backend.resumeAll())}>Continue all</button>
         </div>
       )}
       <div className="columns">
@@ -171,14 +258,19 @@ export function App({ backend }: { backend: Backend }) {
                 onDecryptAgain={(rejected) => void run(() => backend.decryptAgain(rejected))}
                 onRun={(work) => void run(work)}
                 onRepeat={() => void run(async () => show(await backend.repeat(flow.id)))}
-                onEdit={() => setOpen({ compose: flow.id })}
+                onEdit={() => setOpen({ dialog: "compose", from: flow.id })}
+                onRule={(detail, kind) => void ruleFor(detail, kind)}
+                onReview={() => {
+                  const paused = waiting.paused.find((p) => p.flow === flow.id);
+                  if (paused) setOpen({ dialog: "paused", first: paused.id });
+                }}
                 onClose={() => setSelected(null)}
               />
             </>
           )}
         </main>
       </div>
-      {open === "settings" && status && (
+      {open?.dialog === "settings" && status && (
         <SettingsDialog
           backend={backend}
           actions={actions}
@@ -187,7 +279,7 @@ export function App({ backend }: { backend: Backend }) {
           onClose={close}
         />
       )}
-      {open === "ai" && status && (
+      {open?.dialog === "ai" && status && (
         <AiDialog
           backend={backend}
           actions={actions}
@@ -196,7 +288,7 @@ export function App({ backend }: { backend: Backend }) {
           onClose={close}
         />
       )}
-      {open === "save" && (
+      {open?.dialog === "save" && (
         <SaveDialog
           total={view.total}
           rows={view.rows}
@@ -208,8 +300,35 @@ export function App({ backend }: { backend: Backend }) {
           onClose={close}
         />
       )}
-      {typeof open === "object" && open !== null && (
-        <Composer backend={backend} from={open.compose} onSent={show} onClose={close} />
+      {open?.dialog === "compose" && (
+        <Composer backend={backend} from={open.from} onSent={show} onClose={close} />
+      )}
+      {open?.dialog === "rules" && rules && (
+        <RulesDialog
+          backend={backend}
+          actions={actions}
+          rules={rules}
+          edit={open.edit}
+          onClose={close}
+        />
+      )}
+      {open?.dialog === "paused" && (
+        <PausedDialog
+          backend={backend}
+          waiting={waiting.paused}
+          first={open.first}
+          onClose={close}
+        />
+      )}
+      {/* Never on top of what the user is doing. */}
+      {approval && approval.id > putOff && open === null && (
+        <ApprovalDialog
+          key={approval.id}
+          backend={backend}
+          approval={approval}
+          onDecided={() => setPutOff(approval.id)}
+          onClose={() => setPutOff((last) => Math.max(last, approval.id))}
+        />
       )}
     </div>
   );

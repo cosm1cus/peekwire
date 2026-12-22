@@ -15,6 +15,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+peekwire-core = { path = "../../../crates/core" }
 peekwire-engine = { path = "../../../crates/engine" }
 peekwire-mcp = { path = "../../../crates/mcp" }
 peekwire-platform = { path = "../../../crates/platform" }

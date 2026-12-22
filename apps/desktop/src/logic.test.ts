@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Changes, Summary } from "./api";
+import type { Changes, FlowDetail, Summary } from "./api";
 import { compile, EMPTY_QUERY, pathOf, type Query } from "./filter";
 import {
   duration,
@@ -10,6 +10,7 @@ import {
   prettyJson,
   size,
 } from "./format";
+import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
 import { Traffic } from "./traffic";
 
 const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
@@ -28,6 +29,8 @@ const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
   duration: 1,
   error: null,
   source: null,
+  byRules: false,
+  paused: false,
   ...change,
 });
 
@@ -198,4 +201,51 @@ test("a new request is shown even if the filter hides it", () => {
   traffic.apply(changes([flow(3)]));
   traffic.setSort({ key: "id", descending: false });
   expect(traffic.getView().rows).toHaveLength(3);
+});
+
+test("a rule moves past the next one of its kind", () => {
+  const rule = (id: number, kind: "block" | "noCache") => ({ ...newRule({ kind }), id });
+  const rules = [rule(1, "block"), rule(2, "noCache"), rule(3, "block")];
+  expect(placeFor(rules, rules[0]!, 1)).toBe(2);
+  expect(placeFor(rules, rules[2]!, -1)).toBe(0);
+  expect(placeFor(rules, rules[0]!, -1)).toBeNull();
+  expect(placeFor(rules, rules[1]!, 1)).toBeNull();
+});
+
+test("another kind of change keeps what fits", () => {
+  const edit = changeTo(
+    { on: "request", change: "replaceInUrl", find: "a", value: "b", regex: true },
+    "response",
+    "setHeader",
+  );
+  expect(edit).toEqual({ on: "response", change: "setHeader", name: "", value: "b" });
+});
+
+test("a rule about a request leaves out its query", () => {
+  expect(addressOf(flow(1, { url: "https://a.example/b?c=d#e" }))).toBe("https://a.example/b");
+  const detail = {
+    ...flow(1),
+    asked: ["GET", "https://old.example/x?y"],
+    responseHeaders: [
+      ["Content-Type", "text/html"],
+      ["Content-Encoding", "gzip"],
+      ["content-length", "5"],
+    ],
+  } as FlowDetail;
+  // Rules look at what the application asked for.
+  expect(addressOf(detail)).toBe("https://old.example/x");
+  expect(likeResponse(detail, "hello")).toEqual({
+    kind: "mapLocal",
+    status: 200,
+    headers: [["Content-Type", "text/html"]],
+    body: { text: "hello" },
+  });
+});
+
+test("rules are described in a few words", () => {
+  expect(describe(newRule(newAction("throttle")))).toBe("560 ms  ↓ 1600 kbit/s  ↑ 750 kbit/s");
+  expect(describe(newRule(newAction("breakpoint")))).toBe("request and response");
+  expect(describe(newRule({ kind: "mapLocal", status: 404, headers: [], body: { file: "a" } }))).toBe(
+    "404 from a",
+  );
 });

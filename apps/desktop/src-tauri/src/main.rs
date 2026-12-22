@@ -114,6 +114,19 @@ fn main() -> ExitCode {
             commands::copy_curl,
             commands::save_traffic,
             commands::open_traffic,
+            commands::rules,
+            commands::save_rule,
+            commands::delete_rule,
+            commands::enable_rules,
+            commands::enable_rule,
+            commands::move_rule,
+            commands::choose_path,
+            commands::waiting,
+            commands::paused_message,
+            commands::resume,
+            commands::resume_all,
+            commands::decide,
+            commands::ask_attention,
         ])
         .build(context);
     match app {

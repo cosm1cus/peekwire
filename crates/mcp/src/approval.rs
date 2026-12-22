@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
 use tokio::{runtime::Handle, sync::watch, time::timeout};
 
 /// How long the user has to decide, and a client to ask for the result.
@@ -17,7 +18,7 @@ pub(crate) type Outcome = Result<String, String>;
 type Work = Pin<Box<dyn Future<Output = Outcome> + Send>>;
 
 /// Something an AI client wants to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Approval {
     pub id: u64,
     /// As the client calls itself.
