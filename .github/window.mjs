@@ -1,0 +1,295 @@
+// Uses the real window on Windows like a person would: sends requests again,
+// edits one, saves and opens files, and asks for traffic like an AI client.
+// node window.mjs <app> <folder for its data> [--ci] [--stay]
+// --ci also uses the clipboard and trusts a certificate, so run it only there.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import zlib from "node:zlib";
+
+const [app, folder, ...flags] = process.argv.slice(2);
+const data = resolve(folder);
+const [ORIGIN, PROXY, MCP, DEBUG] = [8123, 9190, 9191, 9333];
+mkdirSync(data, { recursive: true });
+writeFileSync(
+  join(data, "settings.json"),
+  JSON.stringify({ port: PROXY, ai: { enabled: true, port: MCP, hosts: ["127.0.0.1"] } }),
+);
+
+// A shop with a fault: quantities must be numbers.
+const seen = [];
+const origin = http.createServer((request, response) => {
+  const chunks = [];
+  request.on("data", (chunk) => chunks.push(chunk));
+  request.on("end", () => {
+    const text = Buffer.concat(chunks).toString();
+    seen.push([request.method, request.url, text]);
+    const reply = (status, value, headers = {}) => {
+      response.writeHead(status, { "content-type": "application/json", ...headers });
+      response.end(headers["content-encoding"] ? zlib.gzipSync(value) : value);
+    };
+    if (request.method === "GET") {
+      const headers = { "content-encoding": "gzip", "set-cookie": "sid=verysecretcookie" };
+      return reply(200, '{"items":[{"id":1,"name":"Чай"}]}', headers);
+    }
+    if (Number.isInteger(JSON.parse(text).quantity)) return reply(201, '{"order":77}');
+    reply(422, '{"error":"validation_failed","message":"quantity must be an integer"}');
+  });
+});
+await new Promise((ready) => origin.listen(ORIGIN, "127.0.0.1", ready));
+
+const child = spawn(resolve(app), {
+  env: {
+    ...process.env,
+    PEEKWIRE_DATA_DIR: data,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}`,
+  },
+  stdio: "inherit",
+});
+
+const check = (name, passed, detail = "") => {
+  console.log(passed ? "ok  " : "FAIL", name, passed ? "" : detail);
+  if (!passed) process.exitCode = 1;
+};
+
+/** Through the proxy, like a program that was told to use it. */
+const ask = (method, path, body) =>
+  new Promise((done, failed) => {
+    const request = http.request(
+      {
+        host: "127.0.0.1",
+        port: PROXY,
+        method,
+        path: `http://127.0.0.1:${ORIGIN}${path}`,
+        headers: { Authorization: "Bearer topsecrettoken", "Content-Type": "application/json" },
+      },
+      (response) => response.resume().on("end", () => done(response.statusCode)),
+    );
+    request.on("error", failed);
+    request.end(body);
+  });
+
+const until = async (what, attempt, tries = 80) => {
+  for (let i = 0; i < tries; i++) {
+    const value = await Promise.resolve().then(attempt).catch(() => undefined);
+    if (value) return value;
+    await sleep(250);
+  }
+  throw new Error(`waited too long for ${what}`);
+};
+
+/** Fill in the file dialog of the app and confirm it, without taking the focus. */
+const answerDialog = (path) =>
+  execFileSync("powershell", ["-NoProfile", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $A = [System.Windows.Automation.AutomationElement]
+    function By($property, $value) { New-Object System.Windows.Automation.PropertyCondition $property, $value }
+    $app = By $A::ProcessIdProperty ${child.pid}
+    $class = By $A::ClassNameProperty '#32770'
+    foreach ($i in 1..60) {
+      $main = $A::RootElement.FindFirst('Children', $app)
+      $dialog = if ($main) { if ($main.Current.ClassName -eq '#32770') { $main } else { $main.FindFirst('Descendants', $class) } }
+      if ($dialog) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    foreach ($i in 1..40) {
+      foreach ($id in '1001', '1148') {
+        $both = New-Object System.Windows.Automation.AndCondition (By $A::AutomationIdProperty $id), (By $A::ClassNameProperty 'Edit')
+        $edit = $dialog.FindFirst('Descendants', $both)
+        if ($edit) { break }
+      }
+      if ($edit) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    Add-Type -Namespace Win -Name Api -MemberDefinition @'
+      [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, string text);
+      [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
+    # WM_SETTEXT, then WM_COMMAND with IDOK.
+    [void][Win.Api]::SendMessage([IntPtr]$edit.Current.NativeWindowHandle, 0x0C, [IntPtr]::Zero, '${path}')
+    [void][Win.Api]::PostMessage([IntPtr]$dialog.Current.NativeWindowHandle, 0x111, [IntPtr]1, [IntPtr]::Zero)
+  `]);
+
+try {
+  const page = await until("the window", async () => {
+    const list = await (await fetch(`http://127.0.0.1:${DEBUG}/json`)).json();
+    return list.find((target) => target.type === "page");
+  });
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((open) => (socket.onopen = open));
+  const waiting = new Map();
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    waiting.get(message.id)?.(message.result);
+  };
+  let calls = 0;
+  const cdp = (method, params) =>
+    new Promise((done) => {
+      waiting.set(++calls, done);
+      socket.send(JSON.stringify({ id: calls, method, params }));
+    });
+  const run = async (expression) => {
+    const options = { awaitPromise: true, returnByValue: true };
+    const { result, exceptionDetails } = await cdp("Runtime.evaluate", { expression, ...options });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? "failed");
+    return result.value;
+  };
+  const picture = async (name) => {
+    const { data: image } = await cdp("Page.captureScreenshot", {});
+    writeFileSync(join(data, `${name}.png`), Buffer.from(image, "base64"));
+  };
+  const text = (selector) => run(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ""`);
+  const click = (label, root = "body") =>
+    until(`the button ${label}`, () =>
+      run(`(() => {
+        const all = [...document.querySelectorAll(${JSON.stringify(`${root} button`)})];
+        const found = all.find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}) && !b.disabled);
+        found?.click();
+        return Boolean(found);
+      })()`),
+    );
+  const choose = (part) =>
+    until(`the row ${part}`, () =>
+      run(`(() => {
+        const row = [...document.querySelectorAll(".scroller .row")].find((r) => r.textContent.includes(${JSON.stringify(part)}));
+        row?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        return Boolean(row);
+      })()`),
+    );
+  const fill = (selector, value) =>
+    until(selector, () =>
+      run(`(() => {
+        const field = document.querySelector(${JSON.stringify(selector)});
+        if (!field) return false;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      })()`),
+    );
+
+  await until("the proxy", () => ask("GET", "/api/products?token=urlsecret"));
+  check("a bad order is refused", (await ask("POST", "/api/orders", '{"quantity":"two"}')) === 422);
+
+  await choose("422POST");
+  await click("Repeat", ".detail-head");
+  await until("the repeated request", () => seen.filter(([method]) => method === "POST").length === 2);
+  check("repeat sends the same body", seen.at(-1)[2] === '{"quantity":"two"}', seen.at(-1)[2]);
+  await until("the row", async () => (await text(".row[aria-selected=true]")).includes("PeekWire"));
+
+  await click("Edit", ".detail-head");
+  await fill(".composer label:nth-of-type(2) textarea", '{"quantity":2}');
+  await picture("edit");
+  await click("Send", ".composer");
+  await until("the edited request", async () => (await text(".detail-head")).startsWith("201"));
+  check("the edited request succeeds", seen.at(-1)[2] === '{"quantity":2}', seen.at(-1)[2]);
+
+  if (flags.includes("--ci")) {
+    await click("Copy", ".detail-head");
+    await click("cURL command for", ".detail-head");
+    await until("the copied command", async () => (await text(".detail-head")).includes("Copied"));
+    const command = execFileSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"]).toString();
+    const before = seen.length;
+    writeFileSync(join(data, "copied.ps1"), command);
+    execFileSync("pwsh", ["-NoProfile", "-File", join(data, "copied.ps1")]);
+    check("the copied command works", seen.length === before + 1 && seen.at(-1)[2] === '{"quantity":2}', command);
+  }
+
+  for (const [format, name] of [["session", "saved.peekwire"], ["HAR", "saved.har"]]) {
+    const file = join(data, name);
+    const total = Number(/^\d+/.exec(await text(".count"))[0]);
+    rmSync(file, { force: true });
+    await click("File", ".toolbar");
+    await click("Save", ".toolbar");
+    if (format === "HAR") await run(`document.querySelectorAll("[name=format]")[1].click()`);
+    await click("Choose a place", "dialog");
+    answerDialog(file);
+    await until(name, () => existsSync(file));
+    await sleep(300);
+    await click("File", ".toolbar");
+    await click("Open", ".toolbar");
+    answerDialog(file);
+    const listed = await until(`${name} in the list`, async () => {
+      const sidebar = await text(".sidebar");
+      return sidebar.includes(name) && sidebar;
+    });
+    check(`${format}: everything comes back`, listed.includes(`${name}${total}`), listed);
+  }
+  const har = readFileSync(join(data, "saved.har"), "utf8");
+  const secrets = ["topsecrettoken", "verysecretcookie", "urlsecret"];
+  check("HAR hides secrets", secrets.every((secret) => !har.includes(secret)));
+  check("HAR keeps the content", har.includes("quantity must be an integer"));
+
+  if (flags.includes("--ci")) {
+    execFileSync("certutil", ["-addstore", "Root", join(data, "ca.pem")]);
+    // Every action looks at the certificate again.
+    await click("Recording");
+    await click("Paused");
+    await until("trust", async () => !(await text(".toolbar")).includes("not trusted"));
+    // Knows only the certificates it brings along, like some desktop apps.
+    const issuer = () => {
+      const { stdout } = spawnSync(
+        "C:/Program Files/Git/usr/bin/openssl.exe",
+        ["s_client", "-proxy", `127.0.0.1:${PROXY}`, "-connect", "example.com:443"]
+          .concat(["-servername", "example.com", "-verify_return_error"]),
+        { input: "", timeout: 20_000 },
+      );
+      return /issuer=(.*)/.exec(stdout)?.[1] ?? "";
+    };
+    const issuers = [];
+    while (issuers.length < 8 && (issuers.length === 0 || issuers.at(-1).includes("PeekWire"))) {
+      issuers.push(issuer());
+    }
+    console.log(issuers);
+    check("a host is passed on after refusals", issuers.length > 2 && issuers.length < 8);
+    await until("the saved host", () =>
+      readFileSync(join(data, "settings.json"), "utf8").includes('"example.com"'),
+    );
+    await choose("not decrypted");
+    await until("the reason", async () => (await text(".explanation")).includes("refused"));
+    await picture("refused");
+    await click("Decrypt again", ".explanation");
+    await sleep(500);
+    check("it can be decrypted again", issuer().includes("PeekWire"));
+  }
+
+  const token = readFileSync(join(data, "ai-token"), "utf8");
+  const tool = async (name, args) => {
+    const response = await fetch(`http://127.0.0.1:${MCP}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    return response.text();
+  };
+  const answer = await tool("find_requests", {});
+  check("AI clients find requests", answer.includes("/api/orders"), answer);
+  check("AI clients see no secrets", secrets.every((secret) => !answer.includes(secret)));
+  await click("AI access");
+  await until("the log", async () => (await text(".log")).includes("find_requests"));
+  await picture("ai");
+  await click("Close", "dialog");
+  await picture("window");
+  check("no error is shown", (await text(".notice")) === "", await text(".notice"));
+
+  // For trying things by hand, such as a real AI client.
+  if (flags.includes("--stay")) await sleep(50_000);
+  socket.close();
+} catch (error) {
+  check("the scenario", false, error);
+} finally {
+  child.kill();
+  origin.close();
+  origin.closeAllConnections();
+}

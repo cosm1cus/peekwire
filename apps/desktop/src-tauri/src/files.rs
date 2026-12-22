@@ -12,7 +12,7 @@ use peekwire_store::{
     FileError, Flow, Store, is_session, read_har, read_session, secret, write_har, write_session,
 };
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::WebviewWindow;
 use tauri_plugin_dialog::DialogExt;
 
 const SESSION: &str = "peekwire";
@@ -45,7 +45,11 @@ pub struct Opened {
     pub damaged: bool,
 }
 
-pub fn save(window: &AppHandle, store: &Store, saving: &Saving) -> Result<Option<usize>, String> {
+pub fn save(
+    window: &WebviewWindow,
+    store: &Store,
+    saving: &Saving,
+) -> Result<Option<usize>, String> {
     let (name, extension) = match saving.format {
         Format::Session => ("PeekWire session", SESSION),
         Format::Har => ("HTTP Archive", HAR),
@@ -53,6 +57,7 @@ pub fn save(window: &AppHandle, store: &Store, saving: &Saving) -> Result<Option
     let chosen = window
         .dialog()
         .file()
+        .set_parent(window)
         .add_filter(name, &[extension])
         .set_file_name(format!("traffic.{extension}"))
         .blocking_save_file();
@@ -64,10 +69,11 @@ pub fn save(window: &AppHandle, store: &Store, saving: &Saving) -> Result<Option
     write(&path, store, saving).map(Some)
 }
 
-pub fn open(window: &AppHandle, store: &Store) -> Result<Option<Opened>, String> {
+pub fn open(window: &WebviewWindow, store: &Store) -> Result<Option<Opened>, String> {
     let chosen = window
         .dialog()
         .file()
+        .set_parent(window)
         .add_filter("Recorded traffic", &[SESSION, HAR])
         .blocking_pick_file();
     let Some(path) = chosen else { return Ok(None) };

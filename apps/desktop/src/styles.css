@@ -57,6 +57,7 @@ input, textarea {
   border-bottom: 1px solid var(--line);
 }
 .filter { flex: 1 1 220px; min-width: 160px; max-width: 520px; font-family: var(--mono); font-size: 12px; }
+.controls { display: flex; gap: 6px; margin-left: auto; }
 .record { display: flex; align-items: center; gap: 7px; min-width: 104px; }
 .record i { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--muted); }
 .recording i { border-color: var(--bad); background: var(--bad); }

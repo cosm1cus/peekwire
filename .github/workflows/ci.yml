@@ -81,6 +81,9 @@ jobs:
       - name: Open the app and send a request through it
         shell: bash
         run: ${{ matrix.os == 'ubuntu-latest' && 'xvfb-run -s "-screen 0 1400x900x24"' || '' }} bash .github/smoke.sh target/debug/peekwire
+      - name: Use the window like a person
+        if: matrix.os == 'windows-latest'
+        run: node .github/window.mjs target/debug/peekwire.exe smoke/walk --ci
       - name: 100,000 rows in WebKitGTK
         if: matrix.os == 'ubuntu-latest'
         env:
@@ -94,7 +97,7 @@ jobs:
         if: always()
         with:
           name: window-${{ matrix.os }}
-          path: smoke/window.png
+          path: smoke/**/*.png
           if-no-files-found: warn
 
   installers:

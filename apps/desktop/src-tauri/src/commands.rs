@@ -5,7 +5,7 @@ use peekwire_mcp::Action;
 use peekwire_platform::{SystemProxy, Trust, install_trust, remove_trust};
 use peekwire_store::{Changes, ContentNote, Shell, curl};
 use serde::Serialize;
-use tauri::{AppHandle, State, async_runtime::spawn_blocking, ipc::Response};
+use tauri::{AppHandle, State, WebviewWindow, async_runtime::spawn_blocking, ipc::Response};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::{
@@ -278,7 +278,7 @@ pub async fn copy_curl(
 /// nothing if the user changed their mind.
 #[tauri::command]
 pub async fn save_traffic(
-    window: AppHandle,
+    window: WebviewWindow,
     app: App<'_>,
     saving: Saving,
 ) -> Result<Option<usize>, String> {
@@ -287,7 +287,7 @@ pub async fn save_traffic(
 
 /// Ask for a file and add what is in it to the list.
 #[tauri::command]
-pub async fn open_traffic(window: AppHandle, app: App<'_>) -> Result<Option<Opened>, String> {
+pub async fn open_traffic(window: WebviewWindow, app: App<'_>) -> Result<Option<Opened>, String> {
     blocking(&app, move |app| files::open(&window, &app.store)).await
 }
 

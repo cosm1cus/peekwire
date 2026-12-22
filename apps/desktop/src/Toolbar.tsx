@@ -80,37 +80,38 @@ export function Toolbar(props: Props) {
           </button>
         ))}
       </div>
-      <span className="spacer" />
-      {trust === "untrusted" && (
-        <button className="warn" onClick={props.onSettings}>
-          Certificate not trusted
+      <div className="controls">
+        {trust === "untrusted" && (
+          <button className="warn" onClick={props.onSettings}>
+            Certificate not trusted
+          </button>
+        )}
+        <button
+          className={status?.ai.url ? "ai on" : "ai"}
+          title="Let an AI assistant read the recorded traffic"
+          onClick={props.onAi}
+        >
+          <i aria-hidden="true" />
+          AI access
         </button>
-      )}
-      <button
-        className={status?.ai.url ? "ai on" : "ai"}
-        title="Let an AI assistant read the recorded traffic"
-        onClick={props.onAi}
-      >
-        <i aria-hidden="true" />
-        AI access
-      </button>
-      <button
-        className="switch"
-        role="switch"
-        aria-checked={on}
-        disabled={actions.busy || !status?.address || !status.systemProxySupported}
-        title={
-          status?.systemProxySupported === false
-            ? "This desktop has no proxy setting that PeekWire can change"
-            : "Send the traffic of this computer through PeekWire"
-        }
-        onClick={() => void actions.run(() => backend.setSystemProxy(!on))}
-      >
-        System proxy <i aria-hidden="true" />
-      </button>
-      <button onClick={props.onSettings} title="Settings">
-        <code>{status?.address ?? "not running"}</code>
-      </button>
+        <button
+          className="switch"
+          role="switch"
+          aria-checked={on}
+          disabled={actions.busy || !status?.address || !status.systemProxySupported}
+          title={
+            status?.systemProxySupported === false
+              ? "This desktop has no proxy setting that PeekWire can change"
+              : "Send the traffic of this computer through PeekWire"
+          }
+          onClick={() => void actions.run(() => backend.setSystemProxy(!on))}
+        >
+          System proxy <i aria-hidden="true" />
+        </button>
+        <button onClick={props.onSettings} title="Settings">
+          <code>{status?.address ?? "not running"}</code>
+        </button>
+      </div>
     </header>
   );
 }
