@@ -84,6 +84,9 @@ node scripts/check.mjs --quick     # without the window
 It reports all failures at once. Set `PEEKWIRE_MAC` to a Mac that `ssh` can reach, such as
 `me@mac.local`, and it is checked at the same time.
 
+`node scripts/installers.mjs` builds the installers for all three systems. It runs on Windows and
+needs Docker and a Mac.
+
 The tests in `crates/platform` that change the proxy and certificates of the computer are ignored.
 CI runs them on all three systems.
 
