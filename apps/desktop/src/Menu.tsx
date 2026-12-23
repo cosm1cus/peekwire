@@ -1,15 +1,16 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 
-type Item = [label: string, action: () => void];
+export type Item = [label: string, action: () => void];
 
 interface Props {
   label: string;
+  title?: string;
   /** `false` leaves an item out. */
   items: (Item | false)[];
 }
 
 /** A button that opens a short list of actions. */
-export function Menu({ label, items }: Props) {
+export function Menu({ label, title, items }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -45,6 +46,7 @@ export function Menu({ label, items }: Props) {
     <div className="menu" ref={root} onKeyDown={onKeyDown}>
       <button
         ref={button}
+        title={title}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}

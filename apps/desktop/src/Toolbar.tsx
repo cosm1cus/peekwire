@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import type { Actions } from "./App";
 import type { Backend, Rules, Status, Trust } from "./api";
 import type { Category, Query } from "./filter";
-import { Menu } from "./Menu";
+import { type Item, Menu } from "./Menu";
 
 const CATEGORIES: [Category, string][] = [
   ["all", "All"],
@@ -33,6 +33,8 @@ interface Props {
   onAi(): void;
   onRules(): void;
   onPhones(): void;
+  /** Programs to start, and what starts them. */
+  programs: Item[];
 }
 
 export function Toolbar(props: Props) {
@@ -62,6 +64,11 @@ export function Toolbar(props: Props) {
       <button onClick={props.onCompose} title="Write a request and send it">
         New request
       </button>
+      <Menu
+        label="Start"
+        title="Start a program that goes through PeekWire. The rest of the computer does not."
+        items={props.programs}
+      />
       <input
         ref={props.filterInput}
         type="search"

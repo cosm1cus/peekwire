@@ -5,6 +5,7 @@ import { ApprovalDialog } from "./ApprovalDialog";
 import { Composer } from "./Composer";
 import { Detail } from "./Detail";
 import { EMPTY_QUERY } from "./filter";
+import type { Item } from "./Menu";
 import { PausedDialog } from "./PausedDialog";
 import { addressOf, likeResponse, newAction, newRule } from "./rules";
 import { PhonesDialog } from "./PhonesDialog";
@@ -160,6 +161,21 @@ export function App({ backend }: { backend: Backend }) {
   const [approval] = waiting.approvals;
   const [firstPaused] = waiting.paused;
   const stranger = waiting.strangers.find(({ address }) => !ignored.includes(address));
+  const programs: Item[] = [
+    ...(status?.browsers ?? []).map(({ id, name }): Item => [
+      name,
+      () => void run(() => backend.openBrowser(id)),
+    ]),
+    ["Terminal", () => void run(() => backend.openTerminal())],
+    ...(status?.shells ?? []).map((shell): Item => [
+      `Copy a line for ${shell === "powerShell" ? "PowerShell" : "bash or zsh"}`,
+      () =>
+        void run(async () => {
+          await backend.copyTerminalLine(shell);
+          setNotice("Copied. Paste it into the terminal: what you start there goes through PeekWire.");
+        }),
+    ]),
+  ];
   const phones = () => setOpen({ dialog: "phones" });
 
   const openFile = () =>
@@ -194,6 +210,7 @@ export function App({ backend }: { backend: Backend }) {
         onSave={() => setOpen({ dialog: "save" })}
         onCompose={() => setOpen({ dialog: "compose", from: null })}
         onPhones={phones}
+        programs={programs}
         onAi={() => setOpen({ dialog: "ai" })}
       />
       {(notice ?? status?.error) && (
@@ -257,6 +274,7 @@ export function App({ backend }: { backend: Backend }) {
               status={status}
               trust={trust}
               onPhones={phones}
+              programs={programs}
             />
           ) : (
             <Table

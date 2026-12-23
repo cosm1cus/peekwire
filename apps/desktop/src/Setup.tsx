@@ -1,5 +1,6 @@
 import type { Actions } from "./App";
 import type { Backend, Status, Trust } from "./api";
+import type { Item } from "./Menu";
 
 interface Props {
   backend: Backend;
@@ -7,15 +8,13 @@ interface Props {
   status: Status | null;
   trust: Trust | null;
   onPhones(): void;
+  programs: Item[];
 }
 
 /** Shown while the list is empty: the steps that make traffic appear. */
-export function Setup({ backend, actions, status, trust, onPhones }: Props) {
+export function Setup({ backend, actions, status, trust, onPhones, programs }: Props) {
   if (!status) return <div className="setup" />;
   const trusted = trust !== null && trust !== "untrusted";
-  const address = status.address ?? `127.0.0.1:${status.port}`;
-  // The curl of Windows wants to ask the issuer whether a certificate was revoked.
-  const curl = status.certificatePath.includes("\\") ? "curl.exe --ssl-revoke-best-effort" : "curl";
   return (
     <div className="setup">
       <h1>{trusted && status.systemProxy ? "Waiting for traffic" : "See your traffic"}</h1>
@@ -57,11 +56,21 @@ export function Setup({ backend, actions, status, trust, onPhones }: Props) {
           </button>
         </li>
       </ol>
+      <h2>Or look at one program</h2>
+      <p>
+        It starts with settings of its own and goes through PeekWire. The rest of the computer stays
+        as it is.
+      </p>
+      <div className="programs">
+        {programs.map(([name, start]) => (
+          <button key={name} disabled={actions.busy || !status.address} onClick={start}>
+            {name}
+          </button>
+        ))}
+      </div>
       <p>
         A phone or a tablet? <button onClick={onPhones}>Connect a phone</button>
       </p>
-      <p>Only one command line tool? Start it like this instead:</p>
-      <pre>{`${curl} -x http://${address} --cacert "${status.certificatePath}" https://example.com`}</pre>
     </div>
   );
 }

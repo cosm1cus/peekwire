@@ -3,7 +3,9 @@ use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 use peekwire_core::Rule;
 use peekwire_engine::{Decision, Direction, OutgoingRequest, Paused, Reverse};
 use peekwire_mcp::Action;
-use peekwire_platform::{SystemProxy, Trust, install_trust, remove_trust};
+use peekwire_platform::{
+    self as platform, Browser, SystemProxy, Trust, install_trust, remove_trust,
+};
 use peekwire_protocols::{Part, View, look, protobuf::Detail};
 use peekwire_session::{
     Session,
@@ -158,7 +160,17 @@ pub struct Status {
     system_proxy: bool,
     system_proxy_supported: bool,
     certificate_path: String,
+    /// What can be started through the proxy.
+    browsers: Vec<Browser>,
+    /// What a line for an open terminal can be written for.
+    shells: &'static [platform::Shell],
 }
+
+const SHELLS: &[platform::Shell] = if cfg!(windows) {
+    &[platform::Shell::PowerShell, platform::Shell::Posix]
+} else {
+    &[platform::Shell::Posix]
+};
 
 /// The server for AI clients.
 #[derive(Serialize)]
@@ -202,6 +214,8 @@ pub async fn status(app: App<'_>) -> Result<Status, String> {
             system_proxy: app.is_system_proxy(),
             system_proxy_supported: SystemProxy::is_supported(),
             certificate_path: app.dir.join("ca.pem").display().to_string(),
+            browsers: platform::browsers(),
+            shells: SHELLS,
         })
     })
     .await
@@ -231,6 +245,43 @@ pub async fn remove_certificate(app: App<'_>) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_system_proxy(app: App<'_>, on: bool) -> Result<(), String> {
     blocking(&app, move |app| app.set_system_proxy(on)).await
+}
+
+/// Open a browser whose traffic goes through the proxy.
+#[tauri::command]
+pub async fn open_browser(app: App<'_>, id: String) -> Result<(), String> {
+    blocking(&app, move |app| {
+        let browser = platform::browsers().into_iter().find(|b| b.id == id);
+        let browser = browser.ok_or("this browser is no longer installed")?;
+        browser
+            .open(&app.launcher()?, None)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Open a terminal whose programs go through the proxy.
+#[tauri::command]
+pub async fn open_terminal(app: App<'_>) -> Result<(), String> {
+    blocking(&app, |app| {
+        app.launcher()?.open_terminal().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Copy a line that does this for a terminal that is already open.
+#[tauri::command]
+pub async fn copy_terminal_line(
+    window: AppHandle,
+    app: App<'_>,
+    shell: platform::Shell,
+) -> Result<(), String> {
+    let line = blocking(&app, move |app| {
+        app.launcher()?.line_for(shell).map_err(|e| e.to_string())
+    })
+    .await?;
+    let clipboard = window.clipboard();
+    clipboard.write_text(line).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -21,6 +21,8 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 - Decrypts HTTPS, HTTP/1.1, HTTP/2 and WebSocket traffic, through an HTTP or SOCKS5 proxy on one port.
 - Reads GraphQL, gRPC, Protobuf and server-sent events, and marks failures that hide behind status 200.
 - Shows the traffic of [phones](#phones) and other devices on your network.
+- Starts a [browser or a terminal](#one-browser-or-terminal) that goes through it, while the rest of
+  the computer stays as it is.
 - Turns the system proxy on, and back to what it was when you close the app or it crashes.
 - Shows which app sent each request, and where its time went: DNS, connect, TLS, waiting.
 - Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
@@ -38,6 +40,17 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 Its certificate is made on your computer, and the key stays there. The proxy only accepts
 connections from the same computer until you turn on **Phones**, and then only from devices that you
 let in.
+
+## One browser or terminal
+
+**Start** opens Chrome, Chromium, Edge, Brave or Firefox with a profile of its own, or a terminal.
+Only they go through PeekWire, so you need neither the system proxy nor, except for Firefox on
+Windows and macOS, a trusted certificate. Chromium-based browsers then say that they were started
+with an unusual option: it lets them accept the certificate of PeekWire and no other.
+
+In the terminal, `curl`, Git, Python, Node.js 24, Deno, Cargo, pip, npm and most other tools work
+without settings. For a terminal that is already open, copy the line from the same menu. Java and
+PowerShell's own web commands only accept a certificate that the system trusts.
 
 ## Phones
 
@@ -114,7 +127,7 @@ The window guides you through the certificate and the system proxy.
 
 - **Firefox on Linux** has a certificate store of its own. Import the certificate from the settings
   by hand.
-- **Command line tools** often ignore the system proxy. The first screen shows how to start `curl`.
+- **Command line tools** often ignore the system proxy. Start them from the terminal under **Start**.
 
 ## Work on it
 

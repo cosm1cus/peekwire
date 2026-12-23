@@ -2,9 +2,9 @@
 // edits one, saves and opens files, makes rules, stops at a breakpoint, and
 // works like an AI client that needs permission. Looks at GraphQL and gRPC, adds
 // a reverse port and, in CI, lets phones in.
-// node window.mjs <app> <new folder for its data> [--ci] [--stay]
+// node window.mjs <app> <new folder for its data> [--ci] [--programs] [--stay]
 // --ci also uses the clipboard, trusts a certificate and listens to the network,
-// so run it only there.
+// so run it only there. --programs opens a browser and a terminal, as --ci does.
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -114,6 +114,8 @@ const until = async (what, attempt, tries = 80) => {
   }
   throw new Error(`waited too long for ${what}`);
 };
+
+const powershell = (script) => execFileSync("powershell", ["-NoProfile", "-Command", script]).toString();
 
 /**
  * Fill in the file dialog of the app and confirm it: with "messages", which do
@@ -459,6 +461,28 @@ try {
     await run(`document.querySelector("dialog [role=switch]").click()`);
     await until("the closed network", async () => (await text(".phone")) === "");
     await click("Close", "dialog");
+  }
+
+  if (flags.includes("--ci") || flags.includes("--programs")) {
+    await click("Start", ".toolbar");
+    await click("Edge", ".toolbar");
+    await until("the traffic of the browser", async () => (await text(".sidebar")).includes("msedge"));
+    await fill(".filter", "app:msedge status:2xx");
+    await until("a page of the browser", async () => /^[1-9]/.test(await text(".count")));
+    await fill(".filter", "");
+    await click("Start", ".toolbar");
+    await click("Terminal", ".toolbar");
+    // Ends the browser, too.
+    const programs = () =>
+      powershell(`Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and
+        $_.CommandLine -like '*${data}*' -and $_.Name -in 'msedge.exe', 'pwsh.exe', 'powershell.exe' } |
+        ForEach-Object { $_.Name; if ($env:PEEKWIRE_THEN -eq 'stop') { Stop-Process $_.ProcessId -Force -ErrorAction Ignore } }`);
+    const terminal = await until("the terminal", () => /pwsh|powershell/.test(programs()) && programs());
+    check("a terminal opens", terminal.includes("msedge"), terminal);
+    await picture("programs");
+    process.env.PEEKWIRE_THEN = "stop";
+    programs();
+    delete process.env.PEEKWIRE_THEN;
   }
 
   await click("AI access");

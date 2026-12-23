@@ -138,6 +138,8 @@ export function demo(params: URLSearchParams): Backend {
     ai: { enabled: false, port: 9091, hosts: [], url: null, token: null, error: null },
     network: false, upstream: null, systemProxy: !empty, systemProxySupported: true,
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
+    browsers: [{ id: "chrome", name: "Chrome" }, { id: "firefox", name: "Firefox" }],
+    shells: ["powerShell", "posix"],
   };
   const connections: Connections = {
     upstream: { enabled: false, kind: "http", host: "", port: 0, user: "", direct: [] }, hasPassword: false,
@@ -262,6 +264,9 @@ export function demo(params: URLSearchParams): Backend {
     status: async () => ({ ...status }),
     certificateTrust: async () => trust,
     setSystemProxy: (on) => after(() => { status.systemProxy = on; }, 300),
+    openBrowser: () => after(() => {}, 300),
+    openTerminal: () => after(() => {}, 300),
+    copyTerminalLine: () => navigator.clipboard.writeText(". '/peekwire.sh'"),
     installCertificate: () => after(() => { trust = "trusted"; }, 600),
     removeCertificate: () => after(() => { trust = "untrusted"; }, 300),
     setBypass: (hosts) => after(() => { status.bypass = hosts; }),

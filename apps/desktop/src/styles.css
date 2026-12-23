@@ -206,7 +206,7 @@ input, textarea {
 .setup h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
 .setup p { max-width: 60ch; margin-bottom: 10px; }
 .setup li .hint { margin-top: 8px; }
-.setup pre { background: var(--raised); padding: 10px 12px; border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.programs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 26px; }
 
 /* Settings */
 dialog { width: min(480px, 92vw); border: 1px solid var(--line); border-radius: 10px; padding: 20px; background: var(--panel); color: var(--ink); }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Start a browser or a terminal that goes through PeekWire, while the rest of the computer stays as
+  it is. Neither the system proxy nor a trusted certificate is needed, except for Firefox on Windows
+  and macOS.
+
 ## 0.3.0 (2026-12-23)
 
 - Phones and other devices: scan a code, and a page on the phone shows how to connect it. Each device

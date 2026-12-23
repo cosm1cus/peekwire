@@ -349,7 +349,17 @@ export interface Status {
   systemProxy: boolean;
   systemProxySupported: boolean;
   certificatePath: string;
+  /** What can be started through the proxy. */
+  browsers: Browser[];
+  shells: Shell[];
 }
+
+export interface Browser {
+  id: string;
+  name: string;
+}
+
+export type Shell = "powerShell" | "posix";
 
 export type Trust = "trusted" | "notInBrowsers" | "untrusted";
 
@@ -374,6 +384,11 @@ export interface Backend {
   status(): Promise<Status>;
   certificateTrust(): Promise<Trust>;
   setSystemProxy(on: boolean): Promise<void>;
+  /** Start a program that goes through PeekWire. */
+  openBrowser(id: string): Promise<void>;
+  openTerminal(): Promise<void>;
+  /** Copy a line that does the same for an open terminal. */
+  copyTerminalLine(shell: Shell): Promise<void>;
   installCertificate(): Promise<void>;
   removeCertificate(): Promise<void>;
   setBypass(hosts: string[]): Promise<void>;
@@ -439,6 +454,9 @@ const tauri: Backend = {
   status: () => invoke("status"),
   certificateTrust: () => invoke("certificate_trust"),
   setSystemProxy: (on) => invoke("set_system_proxy", { on }),
+  openBrowser: (id) => invoke("open_browser", { id }),
+  openTerminal: () => invoke("open_terminal"),
+  copyTerminalLine: (shell) => invoke("copy_terminal_line", { shell }),
   installCertificate: () => invoke("install_certificate"),
   removeCertificate: () => invoke("remove_certificate"),
   setBypass: (hosts) => invoke("set_bypass", { hosts }),

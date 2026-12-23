@@ -30,7 +30,7 @@ use peekwire_engine::{
 };
 use peekwire_mcp::{Access, Action, Approvals, ProxyState, Server};
 use peekwire_platform::{
-    Guard, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
+    Guard, Launcher, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
     replace_token, trust,
 };
 use peekwire_protocols::CurrentSchemas;
@@ -287,6 +287,18 @@ impl Session {
         self.trusted.store(trusted, Ordering::Relaxed);
         self.rejections.set_enabled(trusted);
         Ok(trust)
+    }
+
+    /// Starts browsers and terminals that go through the running proxy.
+    pub fn launcher(&self) -> Result<Launcher<'_>, String> {
+        let proxy = self.proxy_addr();
+        Ok(Launcher {
+            proxy: proxy.map_err(|error| format!("the proxy is not running: {error}"))?,
+            cert_pem: self.ca.cert_pem(),
+            cert_key: self.ca.key_hash(),
+            is_trusted: self.trust()? == Trust::Trusted,
+            dir: self.dir.clone(),
+        })
     }
 
     /// Start, change or stop the server for AI clients.
