@@ -150,7 +150,8 @@ export function fit(column: Column, rows: Summary[]): number {
 
 /** Rows that can be pasted into a spreadsheet. */
 export function asTable(flows: Summary[]): string {
-  const clean = (text: string) => text.replace(/[\t\r\n]+/g, " ");
+  // A server must not be able to put a formula there, also not in quotes.
+  const clean = (text: string) => text.replace(/[\t\r\n]+/g, " ").replace(/^(?=\s*["=+@-])/, "'");
   const lines = flows.map((flow) =>
     [
       time(flow.started), statusText(flow), flow.method, flow.url, appOf(flow), typeOf(flow),

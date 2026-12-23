@@ -420,6 +420,12 @@ test("rows are copied for a spreadsheet", () => {
   ]);
 });
 
+test("a server cannot put a formula into a spreadsheet", () => {
+  for (const mime of ['text/=hyperlink("http://a.b/"&d2)', 'text/"=1+1"', "text/+1", "application/@sum(a1)"]) {
+    expect(asTable([flow(1, { mime })]).split("\t").at(-3)).toBe(`'${mime.replace(/^\w+\//, "")}`);
+  }
+});
+
 test("copying is confirmed in words", () => {
   const copied = { copied: 1, skipped: 0, hasSecrets: false };
   expect(said("url", copied, false)).toBe("Copied the URL.");
