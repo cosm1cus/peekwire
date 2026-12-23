@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     body::{Body, BodyState},
-    flow::{Asked, Flow, FlowKind, Message, Phases, Timing},
+    flow::{Asked, Flow, FlowKind, Message, Phases, Timing, message_cost},
     store::ClientInfo,
 };
 
@@ -192,7 +192,8 @@ pub fn write_session(
     serde_json::to_writer(&mut to, &head).map_err(io::Error::from)?;
     to.write_all(b"\n")?;
     let mut to = zstd::stream::write::Encoder::new(to, COMPRESSION)?;
-    for flow in flows {
+    for mut flow in flows {
+        fit(&mut flow, MAX_JSON, MAX_BODY)?;
         let json = serde_json::to_vec(&Record::from(&flow)).map_err(io::Error::from)?;
         to.write_all(&(json.len() as u64).to_le_bytes())?;
         to.write_all(&json)?;
@@ -201,6 +202,59 @@ pub fn write_session(
     }
     to.finish()?.flush()?;
     Ok(())
+}
+
+/// Leave out what [`read_flow`] would refuse, because everything after it would
+/// be lost as well: the oldest messages, and the end of a body.
+fn fit(flow: &mut Flow, max_json: u64, max_body: u64) -> io::Result<()> {
+    for body in [&mut flow.request_body, &mut flow.response_body] {
+        if body.data.len() as u64 > max_body {
+            body.data.truncate(max_body as usize);
+            body.missing = true;
+        }
+    }
+    // No byte takes more than six in JSON, and few flows come near the limit.
+    let size: usize = flow.messages.iter().map(message_cost).sum();
+    if (size as u64).saturating_mul(6) <= max_json / 2 {
+        return Ok(());
+    }
+    let mut messages = std::mem::take(&mut flow.messages);
+    let mut left = max_json
+        .saturating_sub(json_size(&Record::from(&*flow))?)
+        // The number of messages left out grows.
+        .saturating_sub(20);
+    let mut kept = 0;
+    for message in messages.iter().rev() {
+        // And a comma.
+        let size = json_size(&MessageRecord::from(message))? + 1;
+        if size > left {
+            break;
+        }
+        left -= size;
+        kept += 1;
+    }
+    let left_out = messages.len() - kept;
+    messages.drain(..left_out);
+    flow.messages_evicted += left_out as u64;
+    flow.messages = messages;
+    Ok(())
+}
+
+fn json_size(value: &impl Serialize) -> io::Result<u64> {
+    struct Count(u64);
+    impl Write for Count {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0 += data.len() as u64;
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
 }
 
 /// Whether the file starts like a session file.
@@ -485,5 +539,43 @@ impl From<Server> for ServerUse {
                 OpenedRecord::Earlier => Opened::Earlier,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_could_not_be_read_again_is_left_out() {
+        let mut flow = Flow::new(FlowId(1), FlowKind::WebSocket, "GET", "wss://a/".into());
+        for number in 0..100 {
+            flow.messages.push_back(Message {
+                direction: Direction::ToClient,
+                payload: if number % 2 == 0 {
+                    Payload::Text(format!("{number}\u{1}\"é"))
+                } else {
+                    Payload::Binary(vec![number; 50].into())
+                },
+                at: Duration::from_secs(1),
+            });
+        }
+        flow.response_body.push(b"abcdef", 100);
+        let whole = json_size(&Record::from(&flow)).unwrap();
+        let mut same = flow.clone();
+        fit(&mut same, whole + 100, 6).unwrap();
+        assert_eq!((same.messages.len(), same.messages_evicted), (100, 0));
+        assert!(!same.response_body.is_partial());
+
+        fit(&mut flow, whole / 2, 5).unwrap();
+        let size = json_size(&Record::from(&flow)).unwrap();
+        assert!(size <= whole / 2 && size > whole / 2 - 200, "{size}");
+        let kept = flow.messages.len();
+        assert!(kept > 0);
+        assert_eq!(flow.messages_evicted, 100 - kept as u64);
+        // The newest ones stay.
+        assert_eq!(flow.messages[kept - 1].size(), 50);
+        assert_eq!(flow.response_body.data(), b"abcde");
+        assert!(flow.response_body.is_partial());
     }
 }
