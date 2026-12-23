@@ -7,6 +7,12 @@ The first public release.
 - Running programs on Windows: choose programs that ignore a proxy, and PeekWire sees their traffic.
   Windows asks for permission each time. The other programs go on as before. New, and not yet tried
   together with a VPN or after the computer slept.
+- Look at one app: only its requests and hosts are shown, and all other apps are left alone.
+- Choose several requests, and copy them as addresses, cURL commands, headers, a table or HAR. Right-click
+  a request, an app, a host or a header to see what can be done with it.
+- Paste an address or a cURL command to make a request of it.
+- Columns can be resized, fitted to their content, hidden and shown.
+- AI access: tick apps and their hosts instead of typing addresses.
 - Each download contains the licenses of the software by others that is inside.
 
 ## 0.5.0 (2026-12-23)

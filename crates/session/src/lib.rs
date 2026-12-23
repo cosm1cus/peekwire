@@ -4,6 +4,7 @@
 
 pub mod android;
 pub mod captured;
+pub mod copying;
 mod network;
 pub mod settings;
 pub mod traffic;
@@ -338,6 +339,16 @@ impl Session {
     pub fn decrypt_again(&self, host: String, app: Option<String>) -> Result<(), String> {
         self.rejections.forget(&Rejection { host, app });
         self.save_rejections()
+    }
+
+    /// Look only into this application. The others are passed on untouched.
+    /// It is not kept, so that nobody has to remember it at the next start.
+    pub fn set_only_app(&self, app: Option<String>) {
+        self.rejections.set_only(app);
+    }
+
+    pub fn only_app(&self) -> Option<String> {
+        self.rejections.only()
     }
 
     fn save_rejections(&self) -> Result<(), String> {

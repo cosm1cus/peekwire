@@ -33,9 +33,10 @@ interface Props {
   request: boolean;
   info: BodyInfo;
   mime: string;
+  onText(text: string | null): void;
 }
 
-export function BodyView({ backend, id, url, isGraphQl, request, info, mime }: Props) {
+export function BodyView({ backend, id, url, isGraphQl, request, info, mime, onText }: Props) {
   const [limit, setLimit] = useState(FIRST_LOOK);
   const [content, setContent] = useState<BodyContent | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +90,8 @@ export function BodyView({ backend, id, url, isGraphQl, request, info, mime }: P
       <ContentView
         data={content.data}
         mime={mime}
+        // Of a part, the whole is copied.
+        onText={content.note === "cut" ? undefined : onText}
         special={
           special && {
             name: SPECIAL_NAMES[special.kind],
@@ -116,9 +119,11 @@ interface ContentProps {
   mime: string;
   /** Another way to look at it, better than the others. */
   special?: { name: string; content: ReactNode } | null;
+  /** Told which text is on the screen, or `null` if it is none. */
+  onText?: ((text: string | null) => void) | undefined;
 }
 
-export function ContentView({ data, mime, special }: ContentProps) {
+export function ContentView({ data, mime, special, onText }: ContentProps) {
   const text = useMemo(() => (isText(data) ? new TextDecoder().decode(data) : null), [data]);
   const pretty = useMemo(
     // Servers often send JSON under another type.
@@ -133,6 +138,8 @@ export function ContentView({ data, mime, special }: ContentProps) {
   modes.push("hex");
   const [chosen, setChosen] = useState<Mode | null>(null);
   const mode = chosen && modes.includes(chosen) ? chosen : modes[0]!;
+  const visible = mode === "pretty" ? pretty : mode === "text" ? text : null;
+  useEffect(() => onText?.(visible), [onText, visible]);
   return (
     <>
       <div className="modes" role="group" aria-label="Show as">
@@ -217,6 +224,16 @@ export function viewer(text: string, mime: string, label: string): Extension[] {
     EditorView.editable.of(false),
     EditorView.lineWrapping,
     lineNumbers(),
+    // The browser would choose only the lines in view.
+    keymap.of([
+      {
+        key: "Mod-a",
+        run: (view) => {
+          view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+          return true;
+        },
+      },
+    ]),
     search({ top: true }),
     keymap.of(searchKeymap),
     syntaxHighlighting(highlight),

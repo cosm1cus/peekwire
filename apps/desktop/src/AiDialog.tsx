@@ -1,25 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import type { Actions } from "./App";
-import type { AiAction, AiSettings, Backend, Status } from "./api";
+import type { AiAction, AiSettings, Backend, Status, Summary } from "./api";
 import { size, time } from "./format";
-import type { Group } from "./traffic";
+import { byApp, parseHosts } from "./hosts";
+import { HostTree } from "./HostTree";
 
 interface Props {
   backend: Backend;
   actions: Actions;
   status: Status;
-  /** Recorded ones, to choose from. */
-  hosts: Group[];
+  /** Their apps and hosts can be chosen. */
+  flows: readonly Summary[];
+  /** Hosts to tick at once. Nothing is allowed before the user saves. */
+  add: string[];
   onClose(): void;
 }
 
-const MAX_SUGGESTED = 12;
-
-export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
+export function AiDialog({ backend, actions, status, flows, add, onClose }: Props) {
   const { ai } = status;
   const dialog = useRef<HTMLDialogElement>(null);
   const [port, setPort] = useState(String(ai.port));
-  const [allowed, setAllowed] = useState(ai.hosts.join("\n"));
+  const [allowed, setAllowed] = useState(() => [...new Set([...ai.hosts, ...add])].join("\n"));
+  // The list does not move while the user works with it.
+  const [apps] = useState(() => byApp(flows));
   const [log, setLog] = useState<AiAction[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,13 +34,9 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
     return () => clearInterval(timer);
   }, [backend]);
 
-  const list = allowed.split(/[\s,]+/).filter(Boolean);
+  const list = parseHosts(allowed);
   const validPort = /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const changed = list.join() !== ai.hosts.join() || Number(port) !== ai.port;
-  const suggested = [...hosts]
-    .sort((a, b) => b.count - a.count)
-    .filter(({ name }) => !list.includes(name))
-    .slice(0, MAX_SUGGESTED);
 
   // The notice of the window is behind this dialog.
   const apply = (settings: Partial<AiSettings>) =>
@@ -79,30 +78,26 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
             {error ?? ai.error}
           </p>
         )}
+        <h2>What it may see</h2>
+        <HostTree
+          apps={apps}
+          allowed={list}
+          onChange={(hosts) => setAllowed(hosts.join("\n"))}
+        />
+        <p className="hint">
+          Ticking an app adds the hosts it used so far. Requests of other apps to the same hosts
+          become visible, too.
+        </p>
         <label>
-          Hosts it may see
+          Addresses and patterns
           <textarea
-            rows={4}
+            rows={Math.min(Math.max(list.length, 2), 6)}
             spellCheck={false}
             placeholder={"api.example.com\n*.example.com"}
             value={allowed}
             onChange={(event) => setAllowed(event.target.value)}
           />
         </label>
-        {suggested.length > 0 && (
-          <div className="chips" role="group" aria-label="Add a recorded host">
-            {suggested.map(({ name }) => (
-              <button
-                key={name}
-                type="button"
-                title={`Allow ${name}`}
-                onClick={() => setAllowed([...list, name].join("\n"))}
-              >
-                + {name}
-              </button>
-            ))}
-          </div>
-        )}
         <p className="hint">
           {list.length === 0
             ? "Nothing is visible until you add a host."
@@ -110,16 +105,19 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
               ? "* allows every host, including mail and banking. What the assistant reads usually goes to its provider."
               : "One per line. What the assistant reads usually goes to its provider."}
         </p>
-        <label>
-          Port
-          <input
-            inputMode="numeric"
-            value={port}
-            aria-invalid={!validPort}
-            onChange={(event) => setPort(event.target.value)}
-          />
-        </label>
-        {ai.url && ai.token && <Connect url={ai.url} token={ai.token} />}
+        <details open={!validPort || undefined}>
+          <summary>Advanced</summary>
+          <label>
+            Port
+            <input
+              inputMode="numeric"
+              value={port}
+              aria-invalid={!validPort}
+              onChange={(event) => setPort(event.target.value)}
+            />
+          </label>
+        </details>
+        {ai.url && ai.token && <Connect backend={backend} url={ai.url} token={ai.token} />}
         {ai.url && (
           <p className="hint">
             The token lets a program read your traffic, so treat it like a password.{" "}
@@ -134,6 +132,7 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
         )}
         {(ai.enabled || log.length > 0) && <Log log={log} />}
         <footer>
+          {changed && <small role="status">Not saved yet.</small>}
           <span className="spacer" />
           <button type="button" onClick={onClose}>
             Close
@@ -147,7 +146,7 @@ export function AiDialog({ backend, actions, status, hosts, onClose }: Props) {
   );
 }
 
-function Connect({ url, token }: { url: string; token: string }) {
+function Connect({ backend, url, token }: { backend: Backend; url: string; token: string }) {
   const [client, setClient] = useState<"claude" | "other">("claude");
   const [copied, setCopied] = useState(false);
   const header = `Bearer ${token}`;
@@ -160,7 +159,7 @@ function Connect({ url, token }: { url: string; token: string }) {
           2,
         );
   const copy = async () => {
-    await navigator.clipboard.writeText(text);
+    await backend.copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
     ffi::OsStr,
     net::SocketAddr,
@@ -90,9 +90,21 @@ pub fn find_processes(pids: &[u32]) -> HashMap<u32, Process> {
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
+    let owners: HashMap<Pid, Pid> = pids
+        .iter()
+        .filter_map(|pid| Some((*pid, responsible(*pid, system.process(*pid)?.exe()?)?)))
+        .collect();
+    if !owners.is_empty() {
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&owners.values().copied().collect::<Vec<_>>()),
+            false,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        );
+    }
     pids.into_iter()
         .filter_map(|pid| {
-            let process = system.process(pid)?;
+            let owner = owners.get(&pid).and_then(|owner| system.process(*owner));
+            let process = owner.or_else(|| system.process(pid))?;
             let path = process.exe().map(Path::to_owned);
             let name = path
                 .as_deref()
@@ -153,6 +165,66 @@ pub fn running_programs() -> Vec<Program> {
     programs
 }
 
+/// Names of the applications that the user may want to look into, as they are
+/// shown beside their requests. Those of the system are left out.
+pub fn running_apps() -> Vec<String> {
+    let Ok(mut system) = System::new() else {
+        return vec![];
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let online = online_processes();
+    let me = env::current_exe().ok();
+    let apps: BTreeSet<_> = system
+        .processes()
+        .iter()
+        .filter_map(|(pid, process)| {
+            let path = process.exe().filter(|path| me.as_deref() != Some(path))?;
+            let is_app = if cfg!(target_os = "macos") {
+                is_mac_app(path)
+            } else {
+                online.contains(&pid.as_u32())
+            };
+            is_app.then(|| app_name(path)).flatten()
+        })
+        .collect();
+    apps.into_iter().collect()
+}
+
+/// It has a bundle, and is not one of the many helpers of macOS.
+fn is_mac_app(path: &Path) -> bool {
+    let is_bundle = path
+        .iter()
+        .any(|part| Path::new(part).extension() == Some(OsStr::new("app")));
+    is_bundle && !path.starts_with("/System/Library") && !path.starts_with("/usr")
+}
+
+/// Safari and many other applications on a Mac leave their connections to a
+/// process of the system. This is the application it works for.
+#[cfg(target_os = "macos")]
+fn responsible(pid: Pid, path: &Path) -> Option<Pid> {
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        /// Part of libSystem since macOS 10.14, without a header.
+        safe fn responsibility_get_pid_responsible_for_pid(pid: i32) -> i32;
+    }
+    let name = path.file_name()?.to_str()?;
+    if !name.starts_with("com.apple.WebKit.") {
+        return None;
+    }
+    let found = responsibility_get_pid_responsible_for_pid(i32::try_from(pid.as_u32()).ok()?);
+    let found = Pid::from_u32(u32::try_from(found).ok()?);
+    (found != pid && found.as_u32() > 1).then_some(found)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn responsible(_: Pid, _: &Path) -> Option<Pid> {
+    None
+}
+
 fn online_processes() -> HashSet<u32> {
     let families = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
     let Ok(sockets) = iterate_sockets_info(families, ProtocolFlags::TCP) else {
@@ -208,6 +280,21 @@ mod tests {
             ("/opt/app/msedge.exe", "msedge"),
         ] {
             assert_eq!(app_name(Path::new(path)).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn helpers_of_macos_are_no_apps() {
+        for (path, is_app) in [
+            ("/Applications/Spotify.app/Contents/MacOS/Spotify", true),
+            ("/System/Applications/Mail.app/Contents/MacOS/Mail", true),
+            (
+                "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+                false,
+            ),
+            ("/usr/bin/curl", false),
+        ] {
+            assert_eq!(is_mac_app(Path::new(path)), is_app, "{path}");
         }
     }
 

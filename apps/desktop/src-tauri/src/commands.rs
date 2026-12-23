@@ -11,10 +11,11 @@ use peekwire_session::{
     Session,
     android::AndroidState,
     captured::CaptureState,
+    copying::{self, Copied, CopyFormat},
     settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
     traffic::{Opened, Saving},
 };
-use peekwire_store::{Changes, ContentNote, Shell, curl};
+use peekwire_store::{Changes, ContentNote};
 use serde::Serialize;
 use tauri::{
     AppHandle, State, UserAttentionType, WebviewWindow, async_runtime::spawn_blocking,
@@ -154,6 +155,8 @@ pub struct Status {
     paused: bool,
     bypass: Vec<String>,
     rejected: Vec<RejectedHost>,
+    /// The only app that is looked into.
+    only_app: Option<String>,
     ai: AiStatus,
     /// Other devices can reach the proxy.
     network: bool,
@@ -204,6 +207,7 @@ pub async fn status(app: App<'_>) -> Result<Status, String> {
             paused: app.store.is_paused(),
             bypass: settings.bypass,
             rejected: settings.rejected,
+            only_app: app.only_app(),
             ai: AiStatus {
                 settings: settings.ai,
                 url,
@@ -287,6 +291,18 @@ pub async fn set_capture(app: App<'_>, on: bool) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_captured(app: App<'_>, programs: Vec<String>) -> Result<(), String> {
     blocking(&app, move |app| app.set_captured(programs)).await
+}
+
+/// Names of running apps, as they are shown in the list.
+#[tauri::command]
+pub async fn running_apps(app: App<'_>) -> Result<Vec<String>, String> {
+    blocking(&app, |_| Ok(platform::running_apps())).await
+}
+
+/// Look only into this app, or into all again.
+#[tauri::command]
+pub fn set_only_app(app: App, name: Option<String>) {
+    app.set_only_app(name);
 }
 
 #[tauri::command]
@@ -526,25 +542,29 @@ async fn send_through(app: &App<'_>, request: OutgoingRequest) -> Result<u64, St
     }
 }
 
+/// The system's clipboard. Web views allow it only right after a click.
 #[tauri::command]
-pub async fn copy_curl(
+pub fn copy_text(window: AppHandle, text: String) -> Result<(), String> {
+    window
+        .clipboard()
+        .write_text(text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn copy_flows(
     window: AppHandle,
     app: App<'_>,
-    id: u64,
-    power_shell: bool,
-) -> Result<(), String> {
-    let shell = if power_shell {
-        Shell::PowerShell
-    } else {
-        Shell::Posix
-    };
-    let command = blocking(&app, move |app| {
-        let flow = app.store.read(id, |flow| flow.clone()).ok_or(GONE)?;
-        curl(&flow, shell)
+    ids: Vec<u64>,
+    format: CopyFormat,
+    hide_secrets: bool,
+) -> Result<Copied, String> {
+    let mut copied = blocking(&app, move |app| {
+        copying::copy(&app.store, &ids, format, hide_secrets)
     })
     .await?;
-    let clipboard = window.clipboard();
-    clipboard.write_text(command).map_err(|e| e.to_string())
+    copy_text(window, std::mem::take(&mut copied.text))?;
+    Ok(copied)
 }
 
 /// Ask for a place and save there. Returns the number of saved requests, or

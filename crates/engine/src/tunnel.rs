@@ -182,6 +182,8 @@ impl<S, O> OpenTunnel<S, O> {
             None
         } else if self.bypass.contains(host) {
             Some(TunnelReason::Bypassed)
+        } else if self.rejections.leaves_out(client(extensions)).await {
+            Some(TunnelReason::OtherApp)
         } else if (self.rejections)
             .contains(client(extensions), trusts, host)
             .await

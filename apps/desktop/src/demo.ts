@@ -1,6 +1,6 @@
 // Invented traffic for working on the window without the Rust side.
 // `?rows=100000` fills the list, `?rate=50` sets the new requests per second,
-// `?empty` starts as on the first day.
+// `?empty` starts as on the first day, `?mac` leaves out what only Windows can do.
 
 import type {
   Android, Approval, Backend, BodyInfo, Capture, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
@@ -134,12 +134,12 @@ export function demo(params: URLSearchParams): Backend {
   let trust: Trust = empty ? "untrusted" : "trusted";
   const status: Status = {
     version: "0.0.0-demo", address: "127.0.0.1:9090", error: null, port: 9090, paused: false,
-    bypass: [], rejected: empty ? [] : [{ host: "claude.example", app: "Claude.exe" }],
+    onlyApp: null, bypass: [], rejected: empty ? [] : [{ host: "claude.example", app: "Claude.exe" }],
     ai: { enabled: false, port: 9091, hosts: [], url: null, token: null, error: null },
-    network: false, upstream: null, systemProxy: !empty, systemProxySupported: true, captureSupported: true,
+    network: false, upstream: null, systemProxy: !empty, systemProxySupported: true, captureSupported: !params.has("mac"),
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
     browsers: [{ id: "chrome", name: "Chrome" }, { id: "firefox", name: "Firefox" }],
-    shells: ["powerShell", "posix"],
+    shells: params.has("mac") ? ["posix"] : ["powerShell", "posix"],
   };
   const connections: Connections = {
     upstream: { enabled: false, kind: "http", host: "", port: 0, user: "", direct: [] }, hasPassword: false,
@@ -287,6 +287,8 @@ export function demo(params: URLSearchParams): Backend {
       capture.on = on;
     }, 800),
     setCaptured: (programs) => after(() => { capture.chosen = programs; }),
+    runningApps: async () => ["chrome", "Code", "Mail", "Music", "Notes", "Slack", "Spotify", "Telegram"],
+    setOnlyApp: (name) => after(() => { status.onlyApp = name; }),
     android: async () => structuredClone(android),
     chooseAndroidSdk: () => after(() => { android.sdk = "D:\\Android\\Sdk"; }),
     openAndroid: (name) => after(() => {
@@ -370,7 +372,15 @@ export function demo(params: URLSearchParams): Backend {
         headers: [["accept", "application/json"], ["user-agent", "Demo/1.0 (made up)"]],
       };
     },
-    copyCurl: (id) => navigator.clipboard.writeText(`curl '${find(id)?.url}'`),
+    copyText: (text) => navigator.clipboard.writeText(text),
+    async copyFlows(ids, format, hideSecrets) {
+      const found = ids.map(find).filter((flow) => flow !== undefined);
+      const fits = found.filter((flow) => format === "url" || flow.kind === "http" || (format !== "curl" && flow.kind === "webSocket"));
+      if (fits.length === 0) throw "only HTTP requests can be copied as cURL commands";
+      const cookie = hideSecrets ? "[hidden]" : "session=0123456789abcdef";
+      await navigator.clipboard.writeText(fits.map(({ url }) => format === "url" ? url : `curl '${url}' \\\n  -H 'cookie: ${cookie}'`).join(format === "url" ? "\n" : "\n\n"));
+      return { copied: fits.length, skipped: ids.length - fits.length, hasSecrets: !/^url$|Body/.test(format) };
+    },
     saveTraffic: async ({ ids }) => ids?.length ?? flows.length,
     async openTraffic() {
       const first = next;

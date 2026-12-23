@@ -82,7 +82,7 @@ export interface FlowDetail extends Summary {
   } | null;
   phases: Record<PhaseName, number | null>;
   messagesEvicted: number;
-  tunnel: "bypassed" | "rejected" | "notHttp" | "networkCheck" | null;
+  tunnel: "bypassed" | "rejected" | "notHttp" | "networkCheck" | "otherApp" | null;
   /** The method and address before rules changed them. */
   asked: [string, string] | null;
   rules: string[];
@@ -140,6 +140,17 @@ export interface Saving {
   /** Only these requests, or all. */
   ids: number[] | null;
   hideSecrets: boolean;
+}
+
+export type CopyFormat =
+  | "url" | "curl" | "curlPowerShell" | "requestHeaders" | "responseHeaders" | "requestBody" | "responseBody" | "har";
+
+export interface Copied {
+  copied: number;
+  /** They have no place in this format. */
+  skipped: number;
+  /** There are tokens, cookies or passwords in them, even if those were hidden. */
+  hasSecrets: boolean;
 }
 
 export interface Opened {
@@ -343,6 +354,8 @@ export interface Status {
   paused: boolean;
   bypass: string[];
   rejected: RejectedHost[];
+  /** The only app that is decrypted, or `null` for all. */
+  onlyApp: string | null;
   ai: AiSettings & { url: string | null; token: string | null; error: string | null };
   /** Other devices can reach the proxy. */
   network: boolean;
@@ -425,6 +438,10 @@ export interface Backend {
   /** Windows asks for permission, so this may take minutes. */
   setCapture(on: boolean): Promise<void>;
   setCaptured(programs: string[]): Promise<void>;
+  /** Names as they are shown in the list. */
+  runningApps(): Promise<string[]>;
+  /** Pass on all other apps without decrypting them, until the window closes. */
+  setOnlyApp(name: string | null): Promise<void>;
   android(): Promise<Android>;
   chooseAndroidSdk(): Promise<void>;
   /** Start and connect a device. May take minutes. */
@@ -455,7 +472,9 @@ export interface Backend {
   repeat(id: number): Promise<number>;
   send(request: Outgoing): Promise<number>;
   draft(id: number): Promise<Draft>;
-  copyCurl(id: number, powerShell: boolean): Promise<void>;
+  copyText(text: string): Promise<void>;
+  /** In the order of `ids`. */
+  copyFlows(ids: number[], format: CopyFormat, hideSecrets: boolean): Promise<Copied>;
   /** `null` if the user chose no file. */
   saveTraffic(saving: Saving): Promise<number | null>;
   openTraffic(): Promise<Opened | null>;
@@ -502,6 +521,8 @@ const tauri: Backend = {
   capture: () => invoke("capture"),
   setCapture: (on) => invoke("set_capture", { on }),
   setCaptured: (programs) => invoke("set_captured", { programs }),
+  runningApps: () => invoke("running_apps"),
+  setOnlyApp: (name) => invoke("set_only_app", { name }),
   android: () => invoke("android"),
   chooseAndroidSdk: () => invoke("choose_android_sdk"),
   openAndroid: (name) => invoke("open_android", { name }),
@@ -529,7 +550,8 @@ const tauri: Backend = {
   repeat: (id) => invoke("repeat", { id }),
   send: (request) => invoke("send", { request }),
   draft: (id) => invoke("draft", { id }),
-  copyCurl: (id, powerShell) => invoke("copy_curl", { id, powerShell }),
+  copyText: (text) => invoke("copy_text", { text }),
+  copyFlows: (ids, format, hideSecrets) => invoke("copy_flows", { ids, format, hideSecrets }),
   saveTraffic: (saving) => invoke("save_traffic", { saving }),
   openTraffic: () => invoke("open_traffic"),
   rules: () => invoke("rules"),

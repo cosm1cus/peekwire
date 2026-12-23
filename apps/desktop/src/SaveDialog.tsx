@@ -4,17 +4,23 @@ import type { Saving, Summary } from "./api";
 interface Props {
   total: number;
   rows: Summary[];
+  /** More than one, if the user chose some. */
+  selected: number[];
   onSave(saving: Saving): void;
   onClose(): void;
 }
 
-export function SaveDialog({ total, rows, onSave, onClose }: Props) {
+export function SaveDialog({ total, rows, selected, onSave, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [format, setFormat] = useState<Saving["format"]>("session");
   // Traffic goes on, but what was chosen here must not change any more.
   const [shown] = useState(rows);
+  const [chosen] = useState(selected);
   const isFiltered = shown.length < total;
-  const [onlyShown, setOnlyShown] = useState(isFiltered);
+  const [which, setWhich] = useState<"chosen" | "shown" | "all">(
+    chosen.length > 0 ? "chosen" : isFiltered ? "shown" : "all",
+  );
+  const ids = which === "chosen" ? chosen : which === "shown" ? shown.map((flow) => flow.id) : null;
   const [hideSecrets, setHideSecrets] = useState(true);
 
   useEffect(() => dialog.current?.showModal(), []);
@@ -25,8 +31,7 @@ export function SaveDialog({ total, rows, onSave, onClose }: Props) {
         onSubmit={(event) => {
           event.preventDefault();
           onClose();
-          const ids = onlyShown ? shown.map((flow) => flow.id).sort((a, b) => a - b) : null;
-          onSave({ format, ids, hideSecrets });
+          onSave({ format, ids: ids && [...ids].sort((a, b) => a - b), hideSecrets });
         }}
       >
         <h1>Save traffic</h1>
@@ -57,15 +62,31 @@ export function SaveDialog({ total, rows, onSave, onClose }: Props) {
             </span>
           </label>
         </fieldset>
-        {isFiltered && (
+        {(isFiltered || chosen.length > 0) && (
           <fieldset>
             <legend>Requests</legend>
+            {chosen.length > 0 && (
+              <label className="check">
+                <input
+                  type="radio"
+                  checked={which === "chosen"}
+                  onChange={() => setWhich("chosen")}
+                />
+                {chosen.length === 1 ? "The one you selected" : `The ${chosen.length} selected`}
+              </label>
+            )}
+            {isFiltered && (
+              <label className="check">
+                <input
+                  type="radio"
+                  checked={which === "shown"}
+                  onChange={() => setWhich("shown")}
+                />
+                The {shown.length} that match the filter
+              </label>
+            )}
             <label className="check">
-              <input type="radio" checked={onlyShown} onChange={() => setOnlyShown(true)} />
-              The {shown.length} that match the filter
-            </label>
-            <label className="check">
-              <input type="radio" checked={!onlyShown} onChange={() => setOnlyShown(false)} />
+              <input type="radio" checked={which === "all"} onChange={() => setWhich("all")} />
               All {total}
             </label>
           </fieldset>
@@ -90,7 +111,7 @@ export function SaveDialog({ total, rows, onSave, onClose }: Props) {
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button className="primary" disabled={total === 0 || (onlyShown && shown.length === 0)}>
+          <button className="primary" disabled={total === 0 || ids?.length === 0}>
             Choose a place…
           </button>
         </footer>

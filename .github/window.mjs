@@ -288,8 +288,8 @@ try {
 
   if (flags.includes("--ci")) {
     await click("Copy", ".detail-head");
-    await click("cURL command for", ".detail-head");
-    await until("the copied command", async () => (await text(".detail-head")).includes("Copied"));
+    await click("Copy as cURL for", ".detail-head");
+    await until("the copied command", async () => (await text(".toasts")).startsWith("Copied"));
     const command = execFileSync("powershell", ["-NoProfile", "-Command", "Get-Clipboard -Raw"]).toString();
     const before = seen.length;
     writeFileSync(join(data, "copied.ps1"), command);

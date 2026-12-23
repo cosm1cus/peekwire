@@ -1,7 +1,10 @@
 import { expect, test } from "vitest";
 import type { Changes, FlowDetail, Summary } from "./api";
 import { differs, previousLike, requestPairs, sideBySide } from "./compare";
-import { compile, EMPTY_QUERY, pathOf, type Query } from "./filter";
+import { asTable, COLUMNS, EMPTY_LAYOUT, isShown, template } from "./columns";
+import { said } from "./copying";
+import { fromPaste, parseCurl, words } from "./curl";
+import { compile, describe as describeQuery, EMPTY_QUERY, pathOf, type Query } from "./filter";
 import {
   duration,
   formatHeaders,
@@ -11,8 +14,10 @@ import {
   prettyJson,
   size,
 } from "./format";
+import { byApp, covers } from "./hosts";
 import { sameProgram, toProgram } from "./programs";
 import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
+import { all, extend, NOTHING_SELECTED, one, toggle } from "./selection";
 import { Traffic } from "./traffic";
 
 const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
@@ -288,4 +293,111 @@ test("programs are found by a name or a path", () => {
   expect(toProgram("curl.com.exe")).toBe("curl.com.exe");
   for (const text of ["", "  ", "C:\\Games\\", "a\tb", "*.exe"]) expect(toProgram(text)).toBeNull();
   expect(sameProgram("Discord.exe", "DISCORD.EXE")).toBe(true);
+});
+
+test("rows are chosen like files", () => {
+  const rows = [1, 2, 3, 4, 5].map((id) => flow(id));
+  const ids = (selection: { ids: ReadonlySet<number> }) => [...selection.ids].sort();
+  const range = extend(one(2), rows, 4);
+  expect(ids(range)).toEqual([2, 3, 4]);
+  // The anchor stays, so the range can turn around.
+  expect(ids(extend(range, rows, 1))).toEqual([1, 2]);
+  expect(ids(toggle(range, 3))).toEqual([2, 4]);
+  expect(toggle(one(3), 3)).toBe(NOTHING_SELECTED);
+  expect(ids(all(NOTHING_SELECTED, rows))).toEqual([1, 2, 3, 4, 5]);
+  expect(ids(extend(NOTHING_SELECTED, rows, 3))).toEqual([3]);
+});
+
+test("columns follow the room and the user", () => {
+  const names = (width: number, shown = {}) =>
+    COLUMNS.filter((column) => isShown(column, shown, width)).map(({ key }) => key);
+  expect(names(1000)).toHaveLength(9);
+  expect(names(800)).not.toContain("type");
+  expect(names(800)).toContain("app");
+  expect(names(700)).not.toContain("app");
+  expect(names(700, { app: true, path: false })).toEqual(expect.arrayContaining(["app", "path"]));
+  const two = COLUMNS.filter(({ key }) => key === "host" || key === "path");
+  expect(template(two, EMPTY_LAYOUT, 1000)).toEqual({ columns: "minmax(120px, 260px) minmax(140px, 1fr)", least: 294 });
+  expect(template(two, { widths: { host: 400, path: 300 }, shown: {} }, 0).columns).toBe("400px 300px");
+});
+
+test("rows are copied for a spreadsheet", () => {
+  const [head, row] = asTable([flow(1, { method: "POST", duration: 20 })]).split("\n");
+  expect(head!.split("\t")).toHaveLength(8);
+  expect(row!.split("\t").slice(1)).toEqual([
+    "200", "POST", "https://api.example.com/items/1", "chrome", "json", "1 B", "20 ms",
+  ]);
+});
+
+test("copying is confirmed in words", () => {
+  const copied = { copied: 1, skipped: 0, hasSecrets: false };
+  expect(said("url", copied, false)).toBe("Copied the URL.");
+  expect(said("curl", { copied: 10, skipped: 2, hasSecrets: true }, false)).toBe(
+    "Copied 10 cURL commands. 2 had nothing to copy. They contain cookies or tokens.",
+  );
+  expect(said("har", { ...copied, hasSecrets: true }, true)).toContain("are hidden");
+});
+
+test("words of a shell", () => {
+  expect(words(`a 'b c' "d \\"e\\"" f\\ g h'i'"j"`)).toEqual(["a", "b c", 'd "e"', "f g", "hij"]);
+  expect(words("a \\\n b ^\r\n c `\n d")).toEqual(["a", "b", "c", "d"]);
+  expect(words(`$'\\u0457 \\xd1\\x97 it\\'s\\n' ''`)).toEqual(["ї ї it's\n", ""]);
+  expect(words("a 'b")).toBeNull();
+});
+
+test("cURL commands become requests", () => {
+  const draft = (text: string) => parseCurl(text)!.draft;
+  expect(draft(`curl 'https://a.b/c?d=1' -H 'accept: */*' -H 'x-empty;' --compressed`)).toEqual({
+    method: "GET", url: "https://a.b/c?d=1", headers: [["accept", "*/*"], ["x-empty", ""]], body: "", http1Only: false,
+  });
+  const post = draft(`curl -sSL -XPUT https://a.b --http1.1 -u me:pass --json '{"a":1}'`);
+  expect(post).toMatchObject({ method: "PUT", body: '{"a":1}', http1Only: true });
+  expect(post.headers).toContainEqual(["Authorization", "Basic bWU6cGFzcw=="]);
+  expect(post.headers).toContainEqual(["Content-Type", "application/json"]);
+  expect(draft("curl a.b -d x=1 --data-urlencode 'y=a b'")).toMatchObject({
+    method: "POST", url: "http://a.b", body: "x=1&y=a%20b",
+    headers: [["Content-Type", "application/x-www-form-urlencoded"]],
+  });
+  expect(draft("curl -G https://a.b/?c=1 -d d=2")).toMatchObject({ method: "GET", url: "https://a.b/?c=1&d=2", body: "" });
+  expect(draft("curl -I https://a.b").method).toBe("HEAD");
+  const odd = parseCurl("curl https://a.b -x proxy:1 --cert me.pem -d @body.json")!;
+  expect(odd).toMatchObject({ left: ["-x", "--cert"], file: true, draft: { url: "https://a.b", method: "POST" } });
+  for (const text of ["curly https://a.b", "curl", "curl 'https://a.b", "wget https://a.b"]) {
+    expect(parseCurl(text)).toBeNull();
+  }
+});
+
+test("addresses are pasted, too", () => {
+  expect(fromPaste(" https://a.b/c \n")!.draft).toMatchObject({ method: "GET", url: "https://a.b/c" });
+  expect(fromPaste("hello https://a.b")).toBeNull();
+});
+
+test("hosts belong to apps", () => {
+  const apps = byApp([flow(1), flow(2, { host: "b.c" }), flow(3), flow(4, { app: null })]);
+  expect(apps).toEqual([
+    { app: "chrome", count: 3, hosts: [{ name: "api.example.com", count: 2 }, { name: "b.c", count: 1 }] },
+    { app: "Unknown app", count: 1, hosts: [{ name: "api.example.com", count: 1 }] },
+  ]);
+  for (const [pattern, host, expected] of [
+    ["*.example.com", "a.b.example.com", true], ["*.example.com", "example.com", false],
+    ["Example.com", "example.COM", true], ["a.b", "axb", false], ["*", "x", true], ["", "x", false],
+  ] as const) {
+    expect(covers(pattern, host)).toBe(expected);
+  }
+});
+
+test("one app shows only its hosts, even before its first request", () => {
+  const traffic = new Traffic();
+  traffic.apply(changes([flow(1), flow(2, { app: "Mail", host: "mail.example" })]));
+  traffic.setQuery({ ...EMPTY_QUERY, host: "api.example.com" });
+  traffic.setQuery({ ...EMPTY_QUERY, host: "api.example.com", app: "Mail" });
+  let view = traffic.getView();
+  expect(view.query.host).toBeNull();
+  expect(view.hosts).toEqual([{ name: "mail.example", count: 1 }]);
+  expect(view.apps).toHaveLength(2);
+  traffic.setQuery({ ...EMPTY_QUERY, app: "Spotify" });
+  view = traffic.getView();
+  expect(view.rows).toEqual([]);
+  expect(view.apps).toContainEqual({ name: "Spotify", count: 0 });
+  expect(describeQuery({ ...view.query, category: "failed" })).toBe("No failed requests from Spotify.");
 });

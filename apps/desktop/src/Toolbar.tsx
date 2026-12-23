@@ -2,7 +2,7 @@ import type { RefObject } from "react";
 import type { Actions } from "./App";
 import type { Backend, Rules, Status, Trust } from "./api";
 import type { Category, Query } from "./filter";
-import { type Item, Menu } from "./Menu";
+import { type Entry, Menu } from "./Menu";
 
 const CATEGORIES: [Category, string][] = [
   ["all", "All"],
@@ -27,6 +27,7 @@ interface Props {
   onQuery(query: Query): void;
   filterInput: RefObject<HTMLInputElement | null>;
   onSettings(): void;
+  onClear(): void;
   onOpen(): void;
   onSave(): void;
   onCompose(): void;
@@ -34,7 +35,7 @@ interface Props {
   onRules(): void;
   onPhones(): void;
   /** Programs to start, and what starts them. */
-  programs: Item[];
+  programs: Entry[];
   /** Running programs are captured. */
   capturing: boolean;
   onCapture(): void;
@@ -56,7 +57,7 @@ export function Toolbar(props: Props) {
         <i aria-hidden="true" />
         {paused ? "Paused" : "Recording"}
       </button>
-      <button onClick={() => void actions.run(() => backend.clear())}>Clear</button>
+      <button onClick={props.onClear}>Clear</button>
       <Menu
         label="File"
         items={[
@@ -64,7 +65,7 @@ export function Toolbar(props: Props) {
           ["Save…", props.onSave],
         ]}
       />
-      <button onClick={props.onCompose} title="Write a request and send it">
+      <button onClick={props.onCompose} title="Write a request and send it, or paste a cURL command">
         New request
       </button>
       <Menu

@@ -129,6 +129,8 @@ pub enum TunnelReason {
     NotHttp,
     /// A phone looked whether the network leads to the internet.
     NetworkCheck,
+    /// The user chose to look only into another application.
+    OtherApp,
 }
 
 #[derive(Debug, Clone)]

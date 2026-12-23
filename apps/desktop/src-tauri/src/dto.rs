@@ -135,6 +135,7 @@ impl From<&Flow> for FlowDetail {
                 TunnelReason::Rejected => "rejected",
                 TunnelReason::NotHttp => "notHttp",
                 TunnelReason::NetworkCheck => "networkCheck",
+                TunnelReason::OtherApp => "otherApp",
             }),
             asked: flow
                 .asked

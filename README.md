@@ -104,7 +104,7 @@ The program is then `target/release/peekwire` in the folder `peekwire`.
 
 ## Let your AI work with the traffic
 
-Open **AI access**, choose the hosts it may see and turn it on. PeekWire shows a command for Claude Code
+Open **AI access**, tick the apps or hosts it may see and turn it on. PeekWire shows a command for Claude Code
 and settings for other assistants. Then ask:
 
 > Which of my requests failed, and why?

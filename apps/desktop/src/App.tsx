@@ -1,26 +1,36 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AiDialog } from "./AiDialog";
-import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Summary, Trust, Waiting } from "./api";
+import type { Backend, CopyFormat, FlowDetail, Rule, Rules, RuleKind, Status, Summary, Trust, Waiting } from "./api";
 import { AndroidDialog } from "./AndroidDialog";
+import { AppDialog } from "./AppDialog";
 import { ApprovalDialog } from "./ApprovalDialog";
 import { CaptureDialog } from "./CaptureDialog";
+import { ClearDialog } from "./ClearDialog";
+import { asTable } from "./columns";
 import { previousLike } from "./compare";
 import { CompareDialog } from "./CompareDialog";
 import { Composer } from "./Composer";
+import { count, said } from "./copying";
+import { type FromCurl, fromPaste } from "./curl";
 import { Detail } from "./Detail";
-import { EMPTY_QUERY } from "./filter";
-import type { Item } from "./Menu";
+import { appOf, describe, EMPTY_QUERY } from "./filter";
+import { byApp } from "./hosts";
+import { isMod, shortcut } from "./keys";
+import type { Entry, Item, Point } from "./Menu";
 import { PausedDialog } from "./PausedDialog";
-import { addressOf, likeResponse, newAction, newRule } from "./rules";
+import { addressOf, KINDS, likeResponse, newAction, newRule } from "./rules";
 import { PhonesDialog } from "./PhonesDialog";
 import { RulesDialog } from "./RulesDialog";
 import { SaveDialog } from "./SaveDialog";
+import { Selected } from "./Selected";
+import { NOTHING_SELECTED, one, type Selection } from "./selection";
 import { SettingsDialog } from "./SettingsDialog";
 import { Setup } from "./Setup";
 import { Sidebar } from "./Sidebar";
 import { Table } from "./Table";
 import { Toolbar } from "./Toolbar";
 import { Traffic } from "./traffic";
+import { useUi } from "./Ui";
 import { useSplit } from "./useSplit";
 
 /** What the user can do to the proxy and the computer. Failures become a notice. */
@@ -30,8 +40,10 @@ export interface Actions {
 }
 
 type Open =
-  | { dialog: "settings" | "ai" | "save" | "phones" | "android" | "capture" }
-  | { dialog: "compose"; from: number | null }
+  | { dialog: "settings" | "phones" | "android" | "capture" | "app" | "clear" }
+  | { dialog: "ai"; add: string[] }
+  | { dialog: "save"; ids: number[] }
+  | { dialog: "compose"; from: number | null; pasted: FromCurl | null }
   | { dialog: "rules"; edit: Rule | null }
   | { dialog: "paused"; first: number }
   | { dialog: "compare"; ids: [number, number] };
@@ -39,13 +51,18 @@ type Open =
 const NOTHING: Waiting = { paused: [], approvals: [], strangers: [], rules: 0, capturing: false };
 /** Longer answers are cut before they go into a rule. */
 const MAX_LOCAL = 4 * 1024 * 1024;
+/** Fewer are soon there again. */
+const MANY = 100;
+/** Has a clipboard of its own. */
+const TEXTS = "input, textarea, select, .cm-editor";
 
 export function App({ backend }: { backend: Backend }) {
+  const { say, menu } = useUi();
   const [traffic] = useState(() => new Traffic());
   const view = useSyncExternalStore(traffic.subscribe, traffic.getView);
   const [status, setStatus] = useState<Status | null>(null);
   const [trust, setTrust] = useState<Trust | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selection, setSelection] = useState<Selection>(NOTHING_SELECTED);
   const [open, setOpen] = useState<Open | null>(null);
   /** Waits for a second one to be compared with. */
   const [comparing, setComparing] = useState<Summary | null>(null);
@@ -130,23 +147,64 @@ export function App({ backend }: { backend: Backend }) {
         if ((event.target as Element).closest?.(".cm-editor")) return;
         event.preventDefault();
         filterInput.current?.select();
-      } else if (event.key === "Escape" && !event.defaultPrevented) {
-        setSelected(null);
+      } else if ((event.target as Element).closest?.("dialog") || event.defaultPrevented) {
+        // It has keys of its own.
+      } else if (isMod(event) && !event.shiftKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        setOpen((open) => open ?? { dialog: "compose", from: null, pasted: null });
+      } else if (event.key === "Escape") {
+        setSelection(NOTHING_SELECTED);
         setComparing(null);
       }
     };
+    const onPaste = (event: ClipboardEvent) => {
+      if ((event.target as Element).closest?.(`dialog, ${TEXTS}`)) return;
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      const pasted = fromPaste(text);
+      if (pasted) setOpen((open) => open ?? { dialog: "compose", from: null, pasted });
+      else if (text.trim()) say("Paste an address or a cURL command to make a request of it.");
+    };
+    // On a Mac, pasting needs this wherever nothing can be typed.
+    const allow = (event: Event) => {
+      if (!(event.target as Element).closest?.(TEXTS)) event.preventDefault();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    document.addEventListener("paste", onPaste);
+    document.addEventListener("beforepaste", allow);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("paste", onPaste);
+      document.removeEventListener("beforepaste", allow);
+    };
+  }, [say]);
 
   const actions: Actions = { run, busy };
-  const flow = selected === null ? undefined : traffic.get(selected);
+  /** In the order of the list. One request stays chosen even if the filter hides it. */
+  const chosen = useMemo(() => {
+    const { ids } = selection;
+    if (ids.size === 0) return [];
+    if (ids.size > 1) return view.rows.filter((row) => ids.has(row.id));
+    const flow = traffic.get([...ids][0]!);
+    return flow ? [flow] : [];
+  }, [selection, view, traffic]);
+  // What the filter hides must not be copied by surprise.
+  if (selection.ids.size > 1 && chosen.length < selection.ids.size) {
+    const ids = new Set(chosen.map((flow) => flow.id));
+    const keep = (id: number | null) => (id !== null && ids.has(id) ? id : (chosen[0]?.id ?? null));
+    setSelection({
+      ids,
+      lead: keep(selection.lead),
+      anchor: keep(selection.anchor),
+      open: selection.open && ids.size > 0,
+    });
+  }
+  const flow = selection.open && chosen.length === 1 ? chosen[0] : undefined;
 
   const close = () => setOpen(null);
   /** Show a request that was just sent, whatever the filter says. */
   const show = (id: number) => {
     traffic.reveal(id);
-    setSelected(id);
+    setSelection(one(id));
   };
 
   const compare = (a: number, b: number) => {
@@ -158,6 +216,148 @@ export function App({ backend }: { backend: Backend }) {
 
   const settings = () => setOpen({ dialog: "settings" });
   const editRule = (edit: Rule | null) => setOpen({ dialog: "rules", edit });
+  const compose = (from: number | null) => setOpen({ dialog: "compose", from, pasted: null });
+  const save = (flows: Summary[]) =>
+    setOpen({ dialog: "save", ids: flows.map((flow) => flow.id) });
+  const letAiSee = (hosts: string[]) => setOpen({ dialog: "ai", add: hosts });
+
+  const fail = (error: unknown) => setNotice(String(error));
+  const copyText = (text: string, what: string) =>
+    backend.copyText(text).then(() => say(`Copied ${what}.`), fail);
+  const copy = async (flows: Summary[], format: CopyFormat, hide = format === "har") => {
+    try {
+      const copied = await backend.copyFlows(flows.map((flow) => flow.id), format, hide);
+      // Nobody expects a warning about an address.
+      const hasSecrets = copied.hasSecrets && format !== "url";
+      const other = hide ? "Copy with them" : "Copy without them";
+      say(
+        said(format, { ...copied, hasSecrets }, hide),
+        hasSecrets ? [other, () => void copy(flows, format, !hide)] : undefined,
+      );
+    } catch (error) {
+      if (String(error).startsWith("Too much")) say(String(error), ["Save…", () => save(flows)]);
+      else fail(error);
+    }
+  };
+  const copyUrls = (flows: Summary[]) => void copy(flows, "url");
+
+  /** Every way to copy these requests. */
+  const copyItems = (flows: Summary[]): Entry[] => {
+    const [first] = flows;
+    const single = flows.length === 1;
+    const hasHttp = flows.some((flow) => flow.kind === "http");
+    const hasExchange = hasHttp || flows.some((flow) => flow.kind === "webSocket");
+    const item = (label: string, format: CopyFormat, keys?: string, disabled = false): Item => [
+      label,
+      () => void copy(flows, format),
+      { ...(keys && { keys }), disabled },
+    ];
+    return [
+      item(single ? "Copy URL" : `Copy ${flows.length} URLs`, "url", shortcut("C")),
+      item("Copy as cURL", "curl", shortcut("C", true), !hasHttp),
+      status?.shells.includes("powerShell") &&
+        item("Copy as cURL for PowerShell", "curlPowerShell", undefined, !hasHttp),
+      "line",
+      item("Copy request headers", "requestHeaders", undefined, !hasExchange),
+      item("Copy response headers", "responseHeaders", undefined, !hasExchange),
+      single && item("Copy request body", "requestBody", undefined, first?.requestSize === 0),
+      single && item("Copy response body", "responseBody", undefined, first?.responseSize === 0),
+      "line",
+      [
+        "Copy as table",
+        () => void copyText(asTable(flows), single ? "the row" : count(flows.length, "row")),
+      ],
+      item("Copy as HAR", "har", undefined, !hasExchange),
+    ];
+  };
+
+  const only = (part: Partial<typeof EMPTY_QUERY>) => traffic.setQuery({ ...EMPTY_QUERY, ...part });
+  const recordedHosts = (app: string) =>
+    byApp(traffic.all().filter((flow) => appOf(flow) === app)).flatMap(({ hosts }) =>
+      hosts.map(({ name }) => name),
+    );
+  const copyHosts = (hosts: string[]) => void copyText(hosts.join("\n"), count(hosts.length, "host"));
+  const stopDecrypting = (host: string): Entry =>
+    !status?.bypass.includes(host) && ["Stop decrypting this host", () => void bypass(host)];
+
+  const appMenu = (event: MouseEvent, app: string) => {
+    const flows = traffic.all().filter((flow) => appOf(flow) === app);
+    const hosts = recordedHosts(app);
+    menu(event, [
+      ["Show only this app", () => only({ app })],
+      "line",
+      [`Copy its ${count(hosts.length, "host")}`, () => copyHosts(hosts)],
+      [`Copy its ${count(flows.length, "URL")}`, () => copyUrls(flows)],
+      "line",
+      ["Let AI see its hosts…", () => letAiSee(hosts)],
+      ["Save its requests…", () => save(flows)],
+    ]);
+  };
+  const hostMenu = (event: MouseEvent, host: string) => {
+    const flows = traffic.all().filter((flow) => flow.host === host);
+    menu(event, [
+      ["Show only this host", () => only({ host })],
+      "line",
+      ["Copy host", () => void copyText(host, "the host")],
+      [`Copy its ${count(flows.length, "URL")}`, () => copyUrls(flows)],
+      "line",
+      ["Let AI see this host…", () => letAiSee([host])],
+      stopDecrypting(host),
+    ]);
+  };
+  const rowMenu = (at: Point, { ids }: Selection) => {
+    const flows = view.rows.filter((row) => ids.has(row.id));
+    const [first] = flows;
+    if (!first) return;
+    const hosts = [...new Set(flows.map((flow) => flow.host))];
+    if (flows.length > 1) {
+      menu(at, [
+        ...copyItems(flows),
+        "line",
+        canCompare(flows) && ["Compare", () => compare(flows[0]!.id, flows[1]!.id)],
+        [`Let AI see ${hosts.length === 1 ? "this host" : `these ${hosts.length} hosts`}…`, () => letAiSee(hosts)],
+        ["Save…", () => save(flows)],
+      ]);
+      return;
+    }
+    const { id, host, kind } = first;
+    const isHttp = kind === "http";
+    const canHaveRules = isHttp || kind === "webSocket";
+    const app = appOf(first);
+    menu(at, [
+      ...copyItems(flows).slice(0, 2),
+      ["Copy response body", () => void copy(flows, "responseBody"), { disabled: first.responseSize === 0 }],
+      ["Copy something else…", () => menu(at, copyItems(flows))],
+      "line",
+      isHttp && ["Repeat", () => void repeat(id)],
+      isHttp && ["Edit and send…", () => compose(id)],
+      isHttp && ["Compare with…", () => setComparing(first)],
+      canHaveRules && [
+        "New rule…",
+        () =>
+          menu(at, KINDS.map(([kind, name]): Item => [
+            name,
+            () =>
+              void run(async () => {
+                const detail = await backend.flow(id);
+                if (detail) await ruleFor(detail, kind);
+              }),
+          ])),
+      ],
+      "line",
+      ["Show only this app", () => only({ app })],
+      ["Show only this host", () => only({ host })],
+      [
+        "Hide this host",
+        () =>
+          traffic.setQuery({ ...view.query, text: `${view.query.text} -host:${host}`.trim() }),
+      ],
+      "line",
+      ["Let AI see this host…", () => letAiSee([host])],
+      stopDecrypting(host),
+    ]);
+  };
+  const repeat = (id: number) => run(async () => show(await backend.repeat(id)));
 
   /** Begin a rule about this request. */
   const ruleFor = (detail: FlowDetail, kind: RuleKind) =>
@@ -177,7 +377,9 @@ export function App({ backend }: { backend: Backend }) {
   const [firstPaused] = waiting.paused;
   const stranger = waiting.strangers.find(({ address }) => !ignored.includes(address));
   const capture = () => setOpen({ dialog: "capture" });
+  const chooseApp = () => setOpen({ dialog: "app" });
   const programs: Item[] = [
+    ["One app…", chooseApp],
     ...(status?.browsers ?? []).map(({ id, name }): Item => [
       name,
       () => void run(() => backend.openBrowser(id)),
@@ -190,7 +392,10 @@ export function App({ backend }: { backend: Backend }) {
       () =>
         void run(async () => {
           await backend.copyTerminalLine(shell);
-          setNotice("Copied. Paste it into the terminal: what you start there goes through PeekWire.");
+          say("Copied. Paste it into the terminal: what you start there goes through PeekWire.", [
+            "OK",
+            () => {},
+          ]);
         }),
     ]),
   ];
@@ -207,6 +412,15 @@ export function App({ backend }: { backend: Backend }) {
       }
       traffic.setQuery(EMPTY_QUERY);
     });
+
+  const showAll = () =>
+    run(async () => {
+      if (status?.onlyApp != null) await backend.setOnlyApp(null);
+      traffic.setQuery(EMPTY_QUERY);
+    });
+  const { app } = view.query;
+  const onlyApp = status?.onlyApp ?? null;
+  const isWaitingForApp = app !== null && !view.apps.some((one) => one.name === app && one.count > 0);
 
   const bypass = (host: string) =>
     run(() => backend.setBypass([...new Set([...(status?.bypass ?? []), host])]));
@@ -225,13 +439,17 @@ export function App({ backend }: { backend: Backend }) {
         onRules={() => editRule(null)}
         onSettings={settings}
         onOpen={() => void openFile()}
-        onSave={() => setOpen({ dialog: "save" })}
-        onCompose={() => setOpen({ dialog: "compose", from: null })}
+        onClear={() => {
+          if (view.total > MANY) setOpen({ dialog: "clear" });
+          else void run(() => backend.clear());
+        }}
+        onSave={() => save(chosen.length > 1 ? chosen : [])}
+        onCompose={() => compose(null)}
         onPhones={phones}
         programs={programs}
         capturing={waiting.capturing}
         onCapture={capture}
-        onAi={() => setOpen({ dialog: "ai" })}
+        onAi={() => letAiSee([])}
       />
       {(notice ?? status?.error) && (
         <div className="notice" role="alert">
@@ -292,9 +510,32 @@ export function App({ backend }: { backend: Backend }) {
           width={sidebar.size}
           view={view}
           onQuery={(query) => traffic.setQuery(query)}
+          onAppMenu={appMenu}
+          onHostMenu={hostMenu}
         />
         <div {...sidebar.handle} aria-label="Resize the sidebar" />
         <main className="main">
+          {(app !== null || onlyApp !== null) && (
+            <div className="only" role="status">
+              <span>
+                Only <b>{app ?? onlyApp}</b>
+                {app !== null && ` · ${count(view.hosts.length, "host")}`}
+                {onlyApp !== null &&
+                  (app === null || app === onlyApp
+                    ? " · other apps are not decrypted"
+                    : ` · only ${onlyApp} is decrypted`)}
+              </span>
+              {app !== null && view.hosts.length > 0 && (
+                <>
+                  <button onClick={() => copyHosts(recordedHosts(app))}>Copy hosts</button>
+                  <button onClick={() => letAiSee(recordedHosts(app))}>Let AI see them…</button>
+                </>
+              )}
+              <button disabled={busy} onClick={() => void showAll()}>
+                Show all apps
+              </button>
+            </div>
+          )}
           {view.total === 0 ? (
             <Setup
               backend={backend}
@@ -302,17 +543,57 @@ export function App({ backend }: { backend: Backend }) {
               status={status}
               trust={trust}
               onPhones={phones}
-              programs={programs}
+              // The first of them is a button of its own there.
+              programs={programs.slice(1)}
+              app={app}
+              onApp={chooseApp}
             />
           ) : (
             <Table
               view={view}
-              selected={selected}
-              onSelect={setSelected}
+              selection={selection}
+              onSelect={setSelection}
+              onCopy={(curl) => void copy(chosen, curl ? "curl" : "url")}
+              onMenu={rowMenu}
               onPick={comparing ? (id) => compare(comparing.id, id) : undefined}
               onSort={(sort) => traffic.setSort(sort)}
-              onReset={() => traffic.setQuery(EMPTY_QUERY)}
+              empty={
+                isWaitingForApp ? (
+                  <>
+                    <p>
+                      Nothing from {app} yet. Quit it completely and open it again.
+                      {status?.systemProxy === false && " The system proxy is off, too."}
+                    </p>
+                    <p>
+                      {status?.captureSupported
+                        ? "Some apps ignore the system proxy. Choose those under Start, Running programs."
+                        : "Some apps ignore the system proxy. PeekWire cannot see those on this system yet."}
+                    </p>
+                    <button onClick={() => void showAll()}>Show all apps</button>
+                  </>
+                ) : (
+                  <>
+                    <p>{describe(view.query)}</p>
+                    <button onClick={() => traffic.setQuery(EMPTY_QUERY)}>Show all</button>
+                  </>
+                )
+              }
             />
+          )}
+          {selection.open && chosen.length > 1 && (
+            <>
+              <div {...detail.handle} aria-label="Resize the details" />
+              <Selected
+                height={detail.size}
+                flows={chosen}
+                copyItems={copyItems(chosen)}
+                onSave={() => save(chosen)}
+                onCompare={
+                  canCompare(chosen) ? () => compare(chosen[0]!.id, chosen[1]!.id) : undefined
+                }
+                onClose={() => setSelection(NOTHING_SELECTED)}
+              />
+            </>
           )}
           {flow && (
             <>
@@ -325,9 +606,12 @@ export function App({ backend }: { backend: Backend }) {
                 bypassed={status?.bypass.includes(flow.host) ?? false}
                 onBypass={() => void bypass(flow.host)}
                 onDecryptAgain={(rejected) => void run(() => backend.decryptAgain(rejected))}
-                onRun={(work) => void run(work)}
-                onRepeat={() => void run(async () => show(await backend.repeat(flow.id)))}
-                onEdit={() => setOpen({ dialog: "compose", from: flow.id })}
+                onDecryptAll={() => void run(() => backend.setOnlyApp(null))}
+                copyItems={copyItems([flow])}
+                onCopyText={(text, what) => void copyText(text, what)}
+                onCopyBody={(request) => void copy([flow], request ? "requestBody" : "responseBody")}
+                onRepeat={() => void repeat(flow.id)}
+                onEdit={() => compose(flow.id)}
                 onComparePrevious={previous && (() => compare(previous.id, flow.id))}
                 onCompare={() => setComparing(flow)}
                 onRule={(detail, kind) => void ruleFor(detail, kind)}
@@ -335,7 +619,7 @@ export function App({ backend }: { backend: Backend }) {
                   const paused = waiting.paused.find((p) => p.flow === flow.id);
                   if (paused) setOpen({ dialog: "paused", first: paused.id });
                 }}
-                onClose={() => setSelected(null)}
+                onClose={() => setSelection(NOTHING_SELECTED)}
               />
             </>
           )}
@@ -356,6 +640,30 @@ export function App({ backend }: { backend: Backend }) {
       {open?.dialog === "capture" && (
         <CaptureDialog backend={backend} trust={trust} onClose={close} />
       )}
+      {open?.dialog === "app" && status && (
+        <AppDialog
+          backend={backend}
+          actions={actions}
+          status={status}
+          apps={view.apps}
+          onChoose={(name, alone) => {
+            close();
+            void run(async () => {
+              await backend.setOnlyApp(alone ? name : null);
+              only({ app: name });
+            });
+          }}
+          onCapture={status.captureSupported ? capture : undefined}
+          onClose={close}
+        />
+      )}
+      {open?.dialog === "clear" && (
+        <ClearDialog
+          total={view.total}
+          onClear={() => void run(() => backend.clear())}
+          onClose={close}
+        />
+      )}
       {open?.dialog === "android" && (
         <AndroidDialog backend={backend} onClose={close} />
       )}
@@ -364,7 +672,8 @@ export function App({ backend }: { backend: Backend }) {
           backend={backend}
           actions={actions}
           status={status}
-          hosts={view.hosts}
+          flows={traffic.all()}
+          add={open.add}
           onClose={close}
         />
       )}
@@ -372,6 +681,7 @@ export function App({ backend }: { backend: Backend }) {
         <SaveDialog
           total={view.total}
           rows={view.rows}
+          selected={open.ids}
           onSave={(saving) =>
             void run(async () => {
               await backend.saveTraffic(saving);
@@ -381,7 +691,13 @@ export function App({ backend }: { backend: Backend }) {
         />
       )}
       {open?.dialog === "compose" && (
-        <Composer backend={backend} from={open.from} onSent={show} onClose={close} />
+        <Composer
+          backend={backend}
+          from={open.from}
+          pasted={open.pasted}
+          onSent={show}
+          onClose={close}
+        />
       )}
       {open?.dialog === "rules" && rules && (
         <RulesDialog
@@ -416,3 +732,6 @@ export function App({ backend }: { backend: Backend }) {
     </div>
   );
 }
+
+const canCompare = (flows: Summary[]) =>
+  flows.length === 2 && flows.every((flow) => flow.kind === "http");

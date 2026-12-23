@@ -19,6 +19,8 @@ const REFUSED: u32 = 2;
 const HUNG_UP: u32 = 1;
 /// For the name of an application. It is usually known by the time it matters.
 const NAME_WAIT: Duration = Duration::from_millis(300);
+/// If only one application is looked into, every connection needs a name.
+const LONG_NAME_WAIT: Duration = Duration::from_secs(2);
 const MAX_CLIENTS: usize = 20_000;
 const MAX_COUNTS: usize = 10_000;
 
@@ -47,6 +49,8 @@ struct State {
     counts: HashMap<Rejection, u32>,
     /// In the order they were found.
     found: Vec<Rejection>,
+    /// The only application to look into, if the user chose one.
+    only: Option<String>,
 }
 
 impl Rejections {
@@ -80,6 +84,23 @@ impl Rejections {
         state.counts.remove(rejection);
     }
 
+    /// Pass on the connections of all applications but this one.
+    pub fn set_only(&self, app: Option<String>) {
+        self.lock().only = app;
+    }
+
+    pub fn only(&self) -> Option<String> {
+        self.lock().only.clone()
+    }
+
+    /// The user chose to look only into another application.
+    pub(crate) async fn leaves_out(&self, client: Option<ClientId>) -> bool {
+        let Some(only) = self.only() else {
+            return false;
+        };
+        self.app(client, LONG_NAME_WAIT).await.as_ref() != Some(&only)
+    }
+
     /// Name the application behind a connection.
     pub fn name_client(&self, client: ClientId, app: String) {
         let mut state = self.lock();
@@ -91,7 +112,7 @@ impl Rejections {
         self.named.notify_waiters();
     }
 
-    async fn app(&self, client: Option<ClientId>) -> Option<String> {
+    async fn app(&self, client: Option<ClientId>, wait: Duration) -> Option<String> {
         let client = client?.0;
         let known = async {
             loop {
@@ -105,13 +126,13 @@ impl Rejections {
                 named.await;
             }
         };
-        timeout(NAME_WAIT, known).await.ok()
+        timeout(wait, known).await.ok()
     }
 
     async fn key(&self, client: Option<ClientId>, host: &str) -> Rejection {
         Rejection {
             host: host.to_ascii_lowercase(),
-            app: self.app(client).await,
+            app: self.app(client, NAME_WAIT).await,
         }
     }
 
@@ -275,6 +296,20 @@ mod tests {
         assert!(third.is_some());
         assert!(list.contains(phone, Some(true), host).await);
         assert!(!list.contains(phone, Some(false), host).await);
+    }
+
+    #[tokio::test]
+    async fn only_the_chosen_application_is_looked_into() {
+        let list = rejections();
+        let (bank, browser, unknown) = (ClientId(1), ClientId(2), ClientId(3));
+        assert!(!list.leaves_out(Some(unknown)).await);
+        list.set_only(Some("browser".into()));
+        assert!(!list.leaves_out(Some(browser)).await);
+        assert!(list.leaves_out(Some(bank)).await);
+        assert!(list.leaves_out(Some(unknown)).await);
+        assert!(list.leaves_out(None).await);
+        list.set_only(None);
+        assert!(!list.leaves_out(Some(bank)).await);
     }
 
     #[test]

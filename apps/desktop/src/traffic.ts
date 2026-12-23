@@ -17,6 +17,7 @@ export interface View {
   rows: Summary[];
   total: number;
   apps: Group[];
+  /** Of the chosen app and file. */
   hosts: Group[];
   /** Opened files. */
   sources: Group[];
@@ -63,7 +64,18 @@ export class Traffic {
     return position === undefined ? undefined : this.flows[position];
   }
 
+  /** Everything that is recorded, whatever the filter says. */
+  all(): readonly Summary[] {
+    return this.flows;
+  }
+
   setQuery(query: Query) {
+    const { app, source } = this.view.query;
+    const { host } = query;
+    if (host !== null && (query.app !== app || query.source !== source)) {
+      const isThere = compile({ ...EMPTY_QUERY, app: query.app, source: query.source, host });
+      if (!this.flows.some(isThere)) query = { ...query, host: null };
+    }
     this.view = { ...this.view, query };
     this.refresh();
   }
@@ -151,10 +163,17 @@ export class Traffic {
     const apps = new Map<string, number>();
     const hosts = new Map<string, number>();
     const sources = new Map<string, number>();
+    // It stays in the list while the user waits for its first request.
+    if (query.app !== null) apps.set(query.app, 0);
     for (const flow of this.flows) {
       const app = appOf(flow);
       apps.set(app, (apps.get(app) ?? 0) + 1);
-      hosts.set(flow.host, (hosts.get(flow.host) ?? 0) + 1);
+      if (
+        (query.app === null || app === query.app) &&
+        (query.source === null || flow.source === query.source)
+      ) {
+        hosts.set(flow.host, (hosts.get(flow.host) ?? 0) + 1);
+      }
       if (flow.source !== null) sources.set(flow.source, (sources.get(flow.source) ?? 0) + 1);
       if (matches(flow)) rows.push(flow);
     }

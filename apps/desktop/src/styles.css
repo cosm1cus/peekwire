@@ -43,6 +43,7 @@ input, textarea {
 }
 ::placeholder { color: var(--muted); opacity: 1; }
 .spacer { flex: 1; }
+.scroller .empty { position: sticky; left: 0; }
 .empty { padding: 24px; color: var(--muted); text-align: center; }
 .empty button { margin-top: 8px; color: var(--ink); }
 .hint { color: var(--muted); font-size: 12px; }
@@ -101,32 +102,53 @@ input, textarea {
 .sidebar li button[aria-pressed="true"] { background: var(--chosen); }
 .sidebar p { padding: 4px 8px; color: var(--muted); }
 
+/* What the list is about */
+.only {
+  display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: var(--chosen);
+  border-bottom: 1px solid var(--line);
+}
+.only span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Table */
-.table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.scroller { flex: 1; overflow-y: scroll; overflow-x: hidden; }
+.table, .grid { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.scroller { flex: 1; overflow-y: scroll; overflow-x: auto; }
+.rows { position: relative; min-width: var(--least); }
 .row {
   display: grid; align-items: center; height: 26px; column-gap: 10px; padding: 0 12px;
-  grid-template-columns:
-    88px 50px 62px minmax(90px, 1.2fr) minmax(110px, 2.4fr)
-    minmax(50px, 0.6fr) minmax(50px, 0.6fr) 62px 68px;
+  grid-template-columns: var(--columns); min-width: var(--least);
 }
 .scroller .row { position: absolute; inset: 0 0 auto; font-variant-numeric: tabular-nums; }
-.row > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scroller .row > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row > .end { text-align: right; }
-.scroller .row > :nth-child(1), .scroller .row > :nth-child(6), .scroller .row > :nth-child(7) { color: var(--muted); }
-.scroller .row > :nth-child(4), .scroller .row > :nth-child(5) { font-family: var(--mono); font-size: 12px; }
+.row > :is(.col-time, .col-app, .col-type) { color: var(--muted); }
+.row > :is(.col-host, .col-path) { font-family: var(--mono); font-size: 12px; }
 .scroller .row:hover { background: var(--raised); }
 .scroller .row[aria-selected="true"] { background: var(--chosen); }
-.row.failed > :nth-child(5) { color: var(--bad); }
+.row.failed > .col-path { color: var(--bad); }
 .row.tunnel > * { color: var(--muted); }
 .head {
   flex: none; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line);
   /* Keeps the columns in line with rows beside a scroll bar. */
-  overflow-y: scroll; scrollbar-color: transparent transparent;
+  overflow-x: hidden; overflow-y: scroll; scrollbar-color: transparent transparent;
 }
-.head button { background: none; border: 0; padding: 0; }
+.head .row > div { position: relative; min-width: 0; }
+.head button, .head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head button { background: none; border: 0; padding: 0; max-width: 100%; }
 .head button:hover, .head [aria-sort] { color: var(--ink); }
-.count { flex: none; padding: 3px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
+/* One pixel to see, more to grab. */
+.head [role="separator"] {
+  position: absolute; right: -9px; top: -4px; bottom: -4px; width: 8px; cursor: col-resize; touch-action: none;
+}
+.head [role="separator"]::after {
+  content: ""; position: absolute; inset: 3px auto 3px 3px; width: 1px; background: var(--line);
+}
+.head [role="separator"]:is(:hover, :focus-visible)::after { background: var(--wire); width: 2px; }
+.foot {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 2px 12px;
+  font-size: 11px; color: var(--muted); border-top: 1px solid var(--line);
+}
+.foot button { background: none; padding: 0 6px; }
+.foot button:hover { color: var(--ink); }
 .status { font-weight: 600; color: var(--muted); }
 .status.s2, .status.s1 { color: var(--good); }
 .status.s3 { color: var(--move); }
@@ -163,7 +185,11 @@ input, textarea {
 .pairs { flex: 1; overflow: auto; padding: 4px 12px; user-select: text; }
 .pairs table { border-collapse: collapse; width: 100%; font: 12px/1.5 var(--mono); }
 .pairs th { text-align: left; vertical-align: top; font-weight: 400; color: var(--code-name); padding-right: 14px; white-space: nowrap; }
-.pairs td { overflow-wrap: anywhere; }
+.pairs td { overflow-wrap: anywhere; position: relative; }
+.pairs td button { position: absolute; top: 1px; right: 0; padding: 0 7px; font: 11px/1.4 system-ui, "Segoe UI", sans-serif; opacity: 0; }
+.pairs tr:hover button { opacity: 1; }
+.pairs:focus { outline: none; }
+.pairs:focus-visible .lead { background: var(--raised); }
 .body, .messages { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .body-note { padding: 4px 12px; background: var(--raised); font-size: 12px; }
 .modes { display: flex; gap: 2px; padding: 3px 12px; }
@@ -206,6 +232,7 @@ input, textarea {
 .setup h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
 .setup p { max-width: 60ch; margin-bottom: 10px; }
 .setup li .hint { margin-top: 8px; }
+.setup .next { margin-bottom: 26px; }
 .programs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 26px; }
 
 /* Settings */
@@ -247,8 +274,17 @@ dialog.composer textarea { max-height: 30vh; }
 .entries.running { max-height: 240px; }
 .running .check { flex: 1; margin: 0; }
 .running small { display: inline; color: var(--muted); }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.chips button { font: 11px var(--mono); padding: 2px 7px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.choose button { display: flex; gap: 10px; width: 100%; background: none; text-align: left; }
+.choose button:hover { background: var(--raised); }
+dialog .tree-search { width: 100%; }
+.tree { max-height: 210px; overflow-y: auto; margin-top: 4px; border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; }
+.tree li > div { display: flex; align-items: baseline; }
+.tree .fold { width: 20px; padding: 0; background: none; color: var(--muted); }
+.tree .check { flex: 1; min-width: 0; margin: 0; padding: 2px 0; }
+.tree .check :is(span, code) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree ul { padding-left: 40px; }
+summary { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.filled { padding: 5px 10px; border-radius: 5px; background: var(--raised); }
 .connect-modes { padding: 0; }
 .command { background: var(--raised); padding: 8px 10px; border-radius: 5px; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .log { max-height: 160px; overflow-y: auto; font-size: 12px; }
@@ -348,8 +384,23 @@ dialog.compare[open] { width: min(1200px, 96vw); height: 90vh; display: flex; fl
   border-radius: 7px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
 }
 .detail-head .menu > [role="menu"] { left: auto; right: 0; }
-.menu [role="menuitem"] { background: none; text-align: left; }
-.menu [role="menuitem"]:is(:hover, :focus) { background: var(--raised); }
+.menu.context { position: fixed; z-index: 20; max-height: calc(100vh - 8px); overflow-y: auto; border-radius: 7px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); }
+.menu.context > [role="menu"] { position: static; box-shadow: none; min-width: 190px; }
+.menu [role^="menuitem"] { display: flex; align-items: baseline; gap: 8px; background: none; text-align: left; }
+.menu [role^="menuitem"] span { flex: 1; }
+.menu [role^="menuitem"] i { width: 12px; font-style: normal; }
+.menu [role^="menuitem"] small { padding-left: 16px; }
+.menu [role^="menuitem"]:is(:hover, :focus):not(:disabled) { background: var(--raised); outline: none; }
+.menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+
+/* Short messages */
+.toasts { position: fixed; z-index: 30; inset: auto 0 34px; display: grid; justify-items: center; pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 12px; max-width: min(640px, 92vw); padding: 7px 14px; pointer-events: auto;
+  background: var(--ink); color: var(--ground); border-radius: 7px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+.toast button { background: none; border-color: currentcolor; padding: 1px 9px; }
+
 .ai { display: flex; align-items: center; gap: 7px; }
 .ai i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .ai.on i { background: var(--wire); }
@@ -358,10 +409,6 @@ dialog.compare[open] { width: min(1200px, 96vw); height: 90vh; display: flex; fl
 
 .app { user-select: none; }
 
-@media (max-width: 900px) {
-  .row { column-gap: 8px; grid-template-columns: 84px 46px 62px minmax(60px, 1.2fr) minmax(70px, 2fr) 56px 58px; }
-  .row > :nth-child(6), .row > :nth-child(7) { display: none; }
-}
 @media (prefers-reduced-motion: reduce) {
   .pulse { animation: none; }
   .switch i::before { transition: none; }

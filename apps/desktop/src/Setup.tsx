@@ -9,16 +9,33 @@ interface Props {
   trust: Trust | null;
   onPhones(): void;
   programs: Item[];
+  /** The user waits for this one. */
+  app: string | null;
+  onApp(): void;
 }
 
 /** Shown while the list is empty: the steps that make traffic appear. */
-export function Setup({ backend, actions, status, trust, onPhones, programs }: Props) {
+export function Setup({ backend, actions, status, trust, onPhones, programs, app, onApp }: Props) {
   if (!status) return <div className="setup" />;
   const trusted = trust !== null && trust !== "untrusted";
+  const ready = trusted && status.systemProxy;
   return (
     <div className="setup">
-      <h1>{trusted && status.systemProxy ? "Waiting for traffic" : "See your traffic"}</h1>
+      <h1>{!ready ? "See your traffic" : app ? `Waiting for ${app}` : "Waiting for traffic"}</h1>
+      {ready && (
+        <div className="next">
+          <p>
+            Open the app you want to look at. If it was already open, quit it and open it again.
+          </p>
+          <button className="primary" onClick={onApp}>
+            Choose one app…
+          </button>
+        </div>
+      )}
       <ol>
+        {trusted && trust !== "notInBrowsers" ? (
+          <li className="done">Certificate trusted</li>
+        ) : (
         <li className={trusted ? "done" : undefined}>
           <h2>Trust the certificate</h2>
           <p>
@@ -39,7 +56,11 @@ export function Setup({ backend, actions, status, trust, onPhones, programs }: P
             </p>
           )}
         </li>
-        <li className={status.systemProxy ? "done" : undefined}>
+        )}
+        {status.systemProxy ? (
+          <li className="done">System proxy on</li>
+        ) : (
+        <li>
           <h2>Turn on the system proxy</h2>
           <p>
             Browsers and most apps then go through PeekWire. Your old settings return when you
@@ -47,14 +68,13 @@ export function Setup({ backend, actions, status, trust, onPhones, programs }: P
           </p>
           <button
             className="primary"
-            disabled={
-              actions.busy || status.systemProxy || !status.address || !status.systemProxySupported
-            }
+            disabled={actions.busy || !status.address || !status.systemProxySupported}
             onClick={() => void actions.run(() => backend.setSystemProxy(true))}
           >
-            {status.systemProxy ? "On" : "Turn on"}
+            Turn on
           </button>
         </li>
+        )}
       </ol>
       <h2>Or look at one program</h2>
       <p>

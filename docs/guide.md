@@ -5,6 +5,7 @@ How to see and change traffic with PeekWire. Back to the [README](../README.md).
 - [First steps](#first-steps)
 - [Look at requests](#look-at-requests)
 - [One browser or terminal](#one-browser-or-terminal)
+- [One app](#one-app)
 - [Running programs](#running-programs) (Windows)
 - [Phones](#phones)
 - [Android emulator](#android-emulator)
@@ -39,11 +40,38 @@ where its time went: DNS, connect, TLS, waiting.
 | `path:/v2/ app:chrome type:json` | by path, app and type of the content |
 | `op:AddToCart` | by GraphQL operation |
 
-**Repeat** sends a request again, **Edit** changes it first, **Compare** shows two side by side, and
-**Copy** gives you a cURL command.
+**Repeat** sends a request again, **Edit** changes it first, and **Compare** shows two side by side.
+
+**Columns.** Drag the edge of a heading to make a column wider, or double-click it to fit the content.
+**Columns** below the list hides and shows them.
+
+**Several at once.** Shift-click chooses a range, Ctrl-click (⌘-click on a Mac) adds one, and Ctrl+A
+takes all that the filter shows. Then copy, save or compare them.
+
+**Copy and paste.** Right-click a request, an app, a host or a header to see what can be copied. On a
+Mac, use ⌘ instead of Ctrl.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+C | copies the addresses of the chosen requests |
+| Ctrl+Shift+C | copies them as cURL commands |
+| Ctrl+V | makes a new request of an address or a cURL command. Nothing is sent before you click **Send** |
+| Ctrl+N | begins an empty request |
+
+Requests can also be copied as headers, bodies, HAR or a table for a spreadsheet. If there are cookies
+or tokens in what you copied, PeekWire says so and can copy it without them.
 
 **File** saves and opens sessions and HAR files, and opens what Charles saved as `.chlz` or `.chlsj`.
 Tokens, cookies and passwords are hidden in saved files unless you choose otherwise.
+
+## One app
+
+**Start, One app…** lists the apps that sent something and those that are running. Choose one, and
+only its requests and hosts are shown. All others are passed on without being decrypted, unless you
+turn that off. **Show all apps** ends it, and so does closing PeekWire.
+
+The app has to follow the system proxy, and if it was open before, quit it completely and open it
+again. An app that goes through a helper of the system may be listed under another name.
 
 ## One browser or terminal
 

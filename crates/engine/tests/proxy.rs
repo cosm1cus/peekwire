@@ -552,6 +552,37 @@ async fn plain_requests_carry_their_server_connection() {
 }
 
 #[tokio::test]
+async fn other_apps_are_left_alone_if_one_was_chosen() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        io.write_all(b"secret").await.unwrap();
+        io.shutdown().await.unwrap();
+    })
+    .await;
+    // The proxy trusts nothing, so intercepting would fail.
+    let proxy = TestProxy::start(vec![]).await;
+    proxy.rejections.set_only(Some("Music".to_owned()));
+    let mut only_origin = RootCertStore::empty();
+    only_origin.add(root).unwrap();
+    let mut io = proxy
+        .try_tls(origin.port(), &["http/1.1"], only_origin)
+        .await
+        .unwrap();
+    let mut content = String::new();
+    timeout(LIMIT, io.read_to_string(&mut content))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(content, "secret");
+    let reason = proxy
+        .wait_for(|event| match event {
+            Event::TunnelOpened { reason, .. } => Some(*reason),
+            _ => None,
+        })
+        .await;
+    assert_eq!(reason, TunnelReason::OtherApp);
+}
+
+#[tokio::test]
 async fn bypassed_hosts_keep_their_own_certificate() {
     let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
         io.write_all(b"secret").await.unwrap();

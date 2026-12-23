@@ -3,7 +3,7 @@
 PeekWire has an [MCP](https://modelcontextprotocol.io) server inside, for Claude Code and other
 assistants that speak MCP. Back to the [README](../README.md).
 
-Open **AI access**, choose the hosts it may see and turn it on. PeekWire then shows a command like
+Open **AI access**, tick the apps or hosts it may see and turn it on. PeekWire then shows a command like
 this one for Claude Code, and settings for other assistants:
 
 ```sh
@@ -13,6 +13,9 @@ claude mcp add --transport http peekwire http://127.0.0.1:9091/mcp --header "Aut
 Then ask: *which of my requests failed, and why?*
 
 Or: *repeat the failed order with the right quantity*, or *answer /api/user with an empty list*.
+
+Ticking an app adds the hosts it has used so far. New ones are not added by themselves, and requests of
+other apps to the same hosts become visible, too.
 
 It is off until you turn it on, needs a token and answers only on this computer. An assistant can
 read and wait for requests on its own. Before it makes a rule, sends a request or continues a paused

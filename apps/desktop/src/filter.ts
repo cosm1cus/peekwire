@@ -85,6 +85,27 @@ function compileTerm(term: string): Test | null {
   }
 }
 
+const KIND_NAMES: Record<Category, string> = {
+  all: "requests",
+  api: "API requests",
+  page: "requests for parts of pages",
+  media: "images, sounds or videos",
+  socket: "WebSocket connections",
+  failed: "failed requests",
+};
+
+/** Says why nothing is shown. */
+export function describe({ text, category, app, host, source }: Query): string {
+  const parts = [
+    `No ${KIND_NAMES[category]}`,
+    app !== null && `from ${app}`,
+    host !== null && `to ${host}`,
+    source !== null && `in ${source}`,
+    text.trim() && `that match “${text.trim()}”`,
+  ];
+  return `${parts.filter(Boolean).join(" ")}.`;
+}
+
 /** `404`, `4xx` or just `4`. */
 function statusMatches(status: number | null, value: string): boolean {
   return status !== null && String(status).startsWith(value.replace(/x+$/, ""));

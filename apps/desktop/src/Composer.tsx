@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, useEffect, useRef, useState } from "react";
 import type { Backend, Draft } from "./api";
+import { type FromCurl, parseCurl } from "./curl";
 import { formatHeaders, parseHeaders } from "./format";
 
 interface Props {
   backend: Backend;
   /** Start from this recorded request. */
   from: number | null;
+  /** Start from what was pasted. */
+  pasted: FromCurl | null;
   onSent(id: number): void;
   onClose(): void;
 }
@@ -22,14 +25,30 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 /** Kept while the window is open, so that closing by accident loses nothing. */
 let lastNew = NEW;
 
-export function Composer({ backend, from, onSent, onClose }: Props) {
+export function Composer({ backend, from, pasted, onSent, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [draft, setDraft] = useState<Draft | null>(from === null ? lastNew : null);
+  const [draft, setDraft] = useState<Draft | null>(
+    from === null ? (pasted?.draft ?? lastNew) : null,
+  );
   const [headers, setHeaders] = useState(() => formatHeaders(draft?.headers ?? []));
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
+  /** What was filled in from a cURL command, and what was there before. */
+  const [filled, setFilled] = useState<{ found: FromCurl; before: Draft | null } | null>(
+    pasted && { found: pasted, before: null },
+  );
+  const [problem, setProblem] = useState<string | null>(null);
+  const url = useRef<HTMLInputElement>(null);
+
   useEffect(() => dialog.current?.showModal(), []);
+  // The dialog itself would choose the first field, which is hardly ever changed.
+  const isReady = draft !== null;
+  useEffect(() => {
+    if (!isReady) return;
+    url.current?.focus();
+    url.current?.select();
+  }, [isReady]);
   useEffect(() => {
     if (from === null) return;
     backend.draft(from).then(
@@ -43,6 +62,24 @@ export function Composer({ backend, from, onSent, onClose }: Props) {
 
   const parsed = parseHeaders(headers);
   const change = (part: Partial<Draft>) => draft && setDraft({ ...draft, ...part });
+
+  const fill = (next: Draft) => {
+    setDraft(next);
+    setHeaders(formatHeaders(next.headers));
+  };
+  const onPaste = (event: ClipboardEvent) => {
+    const text = event.clipboardData.getData("text/plain");
+    setProblem(null);
+    if (!draft || !/^\s*(\$\s+)?curl(\.exe)?\s/i.test(text)) return;
+    event.preventDefault();
+    const found = parseCurl(text);
+    if (!found) {
+      setProblem("This cURL command could not be read.");
+      return;
+    }
+    setFilled({ found, before: { ...draft, headers: parsed.headers } });
+    fill(found.draft);
+  };
 
   const close = () => {
     if (from === null && draft) {
@@ -98,13 +135,39 @@ export function Composer({ backend, from, onSent, onClose }: Props) {
                 ))}
               </datalist>
               <input
+                ref={url}
                 aria-label="URL"
+                placeholder="An address, or a whole cURL command"
                 spellCheck={false}
-                autoFocus
+                onPaste={onPaste}
                 value={draft.url}
                 onChange={(event) => change({ url: event.target.value })}
               />
             </div>
+            {problem && <p className="error" role="alert">{problem}</p>}
+            {filled && (
+              <p className="filled" role="status">
+                {[
+                  "Filled in from what you pasted.",
+                  filled.found.left.length > 0 && `Left out: ${filled.found.left.join(", ")}.`,
+                  filled.found.file &&
+                    "The command reads its body from a file. Paste the content into Body.",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}{" "}
+                {filled.before && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      fill(filled.before!);
+                      setFilled(null);
+                    }}
+                  >
+                    Undo
+                  </button>
+                )}
+              </p>
+            )}
             <label>
               Headers
               <textarea

@@ -1,11 +1,13 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { Backend, FlowDetail, PhaseName, RejectedHost, RuleKind, Summary } from "./api";
 import { BodyView } from "./BodyView";
-import { duration, size } from "./format";
-import { Menu } from "./Menu";
+import { duration, formatHeaders, size } from "./format";
+import { isMod, shortcut } from "./keys";
+import { type Entry, Menu } from "./Menu";
 import { Messages } from "./Messages";
 import { KINDS } from "./rules";
 import { StatusLabel } from "./Table";
+import { useUi } from "./Ui";
 
 interface Props {
   height: number;
@@ -14,8 +16,13 @@ interface Props {
   bypassed: boolean;
   onBypass(): void;
   onDecryptAgain(rejected: RejectedHost): void;
-  /** Failures become a notice. */
-  onRun(work: () => Promise<void>): void;
+  /** No longer look into one app only. */
+  onDecryptAll(): void;
+  copyItems: Entry[];
+  /** `what` completes "Copied …". */
+  onCopyText(text: string, what: string): void;
+  /** The whole body as text. */
+  onCopyBody(request: boolean): void;
   onRepeat(): void;
   onEdit(): void;
   /** With the last one that went to the same place, if there is one. */
@@ -29,7 +36,7 @@ interface Props {
 }
 
 export function Detail(props: Props) {
-  const { height, backend, flow, onRun } = props;
+  const { height, backend, flow } = props;
   const [detail, setDetail] = useState<FlowDetail | null>(null);
   const [gone, setGone] = useState(false);
 
@@ -46,13 +53,6 @@ export function Detail(props: Props) {
     };
   }, [backend, flow]);
 
-  const [copied, setCopied] = useState(false);
-  const copy = (work: () => Promise<void>) =>
-    onRun(async () => {
-      await work();
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
   const isHttp = flow.kind === "http";
   const canHaveRules = isHttp || flow.kind === "webSocket";
 
@@ -90,17 +90,7 @@ export function Detail(props: Props) {
             items={KINDS.map(([kind, name]) => [name, () => props.onRule(detail, kind)])}
           />
         )}
-        <Menu
-          label={copied ? "Copied" : "Copy"}
-          items={[
-            ["URL", () => copy(() => navigator.clipboard.writeText(flow.url))],
-            isHttp && ["cURL command", () => copy(() => backend.copyCurl(flow.id, false))],
-            isHttp && [
-              "cURL command for PowerShell",
-              () => copy(() => backend.copyCurl(flow.id, true)),
-            ],
-          ]}
-        />
+        <Menu label="Copy" items={props.copyItems} />
         <button onClick={props.onClose} aria-label="Close the details">
           ✕
         </button>
@@ -114,18 +104,24 @@ export function Detail(props: Props) {
           bypassed={props.bypassed}
           onBypass={props.onBypass}
           onDecryptAgain={props.onDecryptAgain}
+          onDecryptAll={props.onDecryptAll}
+          onCopyText={props.onCopyText}
+          onCopyBody={props.onCopyBody}
         />
       ) : null}
     </section>
   );
 }
 
-type ExplanationProps = Pick<Props, "bypassed" | "onBypass" | "onDecryptAgain"> & {
+type ExplanationProps = Pick<Props, "bypassed" | "onBypass" | "onDecryptAgain" | "onDecryptAll"> & {
   detail: FlowDetail;
 };
 
-function Content({ backend, ...props }: ExplanationProps & Pick<Props, "backend">) {
+type Copying = Pick<Props, "backend" | "onCopyText" | "onCopyBody">;
+
+function Content({ backend, onCopyText, onCopyBody, ...props }: ExplanationProps & Copying) {
   const { detail } = props;
+  const sides = { backend, detail, onCopyText, onCopyBody };
   const hasExchange = detail.kind === "http" || detail.kind === "webSocket";
   return (
     <>
@@ -134,8 +130,8 @@ function Content({ backend, ...props }: ExplanationProps & Pick<Props, "backend"
       <Explanation {...props} />
       {hasExchange && (
         <div className="sides">
-          <Side title="Request" request backend={backend} detail={detail} />
-          <Side title="Response" request={false} backend={backend} detail={detail} />
+          <Side title="Request" request {...sides} />
+          <Side title="Response" request={false} {...sides} />
         </div>
       )}
     </>
@@ -215,7 +211,8 @@ function ByRules({ detail }: { detail: FlowDetail }) {
 }
 
 /** What failed, in words, and what can be done about it. */
-function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: ExplanationProps) {
+function Explanation(props: ExplanationProps) {
+  const { detail, bypassed, onBypass, onDecryptAgain, onDecryptAll } = props;
   const host = <code>{detail.host}</code>;
   const never = bypassed ? (
     <p>{host} is no longer decrypted. Try again in the app.</p>
@@ -282,6 +279,12 @@ function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: Explanation
           {detail.tunnel === "bypassed" && (
             <p>{host} is on your list of hosts that are not decrypted.</p>
           )}
+          {detail.tunnel === "otherApp" && (
+            <>
+              <p>You chose to look at one app only, and this request came from another one.</p>
+              <button onClick={onDecryptAll}>Decrypt all apps</button>
+            </>
+          )}
           {detail.tunnel === "notHttp" && <p>The content is not HTTP.</p>}
           {detail.tunnel === "networkCheck" && (
             <p>
@@ -316,17 +319,16 @@ function Explanation({ detail, bypassed, onBypass, onDecryptAgain }: Explanation
   );
 }
 
-interface SideProps {
+interface SideProps extends Copying {
   title: string;
   request: boolean;
-  backend: Backend;
   detail: FlowDetail;
 }
 
 /** The tab stays the same while moving through the list. */
 const lastTab: Record<string, string> = {};
 
-function Side({ title, request, backend, detail }: SideProps) {
+function Side({ title, request, backend, detail, onCopyText, onCopyBody }: SideProps) {
   const headers = request ? detail.requestHeaders : detail.responseHeaders;
   const body = request ? detail.requestBody : detail.responseBody;
   const trailers = request ? detail.requestTrailers : detail.responseTrailers;
@@ -345,6 +347,22 @@ function Side({ title, request, backend, detail }: SideProps) {
   const [tab, setTab] = useState(lastTab[title] ?? preferred);
   const has = (tab: string) => tabs.some(([key]) => key === tab);
   const active = has(tab) ? tab : has("body") ? "body" : tabs.at(-1)![0];
+
+  /** What the body looks like now, if that is text. */
+  const shown = useRef<string | null>(null);
+  const onText = useCallback((text: string | null) => {
+    shown.current = text;
+  }, []);
+  const part = request ? "request" : "response";
+  const canCopy = (active !== "headers" || headers.length > 0) && active !== "messages";
+  const copy = () => {
+    if (active === "headers") onCopyText(formatHeaders(headers), `the ${part} headers`);
+    else if (active === "query") onCopyText(formatPairs(query), "the query");
+    else if (active === "trailers") onCopyText(formatHeaders(trailers), "the trailers");
+    else if (shown.current !== null) onCopyText(shown.current, `the ${part} body`);
+    else onCopyBody(request);
+  };
+  const pairs = { onCopyText };
 
   return (
     <div className="side">
@@ -365,10 +383,15 @@ function Side({ title, request, backend, detail }: SideProps) {
         ))}
         <span className="spacer" />
         <small>{version}</small>
+        {canCopy && (
+          <button onClick={copy} title={`Copy the ${active} of the ${part}`}>
+            Copy
+          </button>
+        )}
       </div>
-      {active === "headers" && <Pairs pairs={headers} />}
-      {active === "query" && <Pairs pairs={query} />}
-      {active === "trailers" && <Pairs pairs={trailers} />}
+      {active === "headers" && <Pairs pairs={headers} asText={formatHeaders} {...pairs} />}
+      {active === "query" && <Pairs pairs={query} asText={formatPairs} {...pairs} />}
+      {active === "trailers" && <Pairs pairs={trailers} asText={formatHeaders} {...pairs} />}
       {active === "messages" && <Messages backend={backend} detail={detail} />}
       {active === "body" && (
         <BodyView
@@ -379,23 +402,68 @@ function Side({ title, request, backend, detail }: SideProps) {
           request={request}
           info={body}
           mime={contentType(headers)}
+          onText={onText}
         />
       )}
     </div>
   );
 }
 
-function Pairs({ pairs }: { pairs: [string, string][] }) {
+interface PairsProps {
+  pairs: [string, string][];
+  asText(pairs: [string, string][]): string;
+  onCopyText: Props["onCopyText"];
+}
+
+/** Names and values. The arrow keys move between them. */
+function Pairs({ pairs, asText, onCopyText }: PairsProps) {
+  const { menu } = useUi();
+  const [lead, setLead] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
   if (pairs.length === 0) return <p className="empty">Nothing yet.</p>;
+  const at = Math.min(lead, pairs.length - 1);
+  const copy = (index: number) => {
+    const [name, value] = pairs[index]!;
+    onCopyText(value, name);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (isMod(event) && event.key.toLowerCase() === "c" && !getSelection()?.toString()) {
+      copy(at);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const next = Math.min(Math.max(at + (event.key === "ArrowDown" ? 1 : -1), 0), pairs.length - 1);
+      setLead(next);
+      root.current?.querySelectorAll("tr")[next]?.scrollIntoView({ block: "nearest" });
+    } else return;
+    event.preventDefault();
+  };
   return (
-    <div className="pairs">
+    <div className="pairs" ref={root} tabIndex={0} onKeyDown={onKeyDown}>
       <table>
         <tbody>
           {pairs.map(([name, value], index) => (
             // Names repeat, and the list never changes its order.
-            <tr key={index}>
+            <tr
+              key={index}
+              className={index === at ? "lead" : undefined}
+              onMouseDown={() => setLead(index)}
+              onContextMenu={(event) => {
+                // Selected text has the menu of the system.
+                if (getSelection()?.toString()) return;
+                setLead(index);
+                menu(event, [
+                  ["Copy value", () => copy(index), { keys: shortcut("C") }],
+                  ["Copy name and value", () => onCopyText(asText([pairs[index]!]), name)],
+                  ["Copy all", () => onCopyText(asText(pairs), `all ${pairs.length}`)],
+                ]);
+              }}
+            >
               <th scope="row">{name}</th>
-              <td>{value}</td>
+              <td>
+                {value}
+                <button tabIndex={-1} title={`Copy the value of ${name}`} onClick={() => copy(index)}>
+                  Copy
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -403,6 +471,9 @@ function Pairs({ pairs }: { pairs: [string, string][] }) {
     </div>
   );
 }
+
+const formatPairs = (pairs: [string, string][]) =>
+  pairs.map(([name, value]) => `${name}=${value}`).join("\n");
 
 const contentType = (headers: [string, string][]) =>
   headers.find(([name]) => name.toLowerCase() === "content-type")?.[1].toLowerCase() ?? "";
