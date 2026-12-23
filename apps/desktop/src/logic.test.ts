@@ -380,6 +380,74 @@ test("cURL commands become requests", () => {
   }
 });
 
+test("commands for cmd are read", () => {
+  // As Chrome writes them, and with the line breaks of the clipboard of Windows.
+  const text = [
+    'curl ^"https://a.b/x?a=1^&b=^%^20^" ^',
+    '  -H ^"accept: */*^" ^',
+    '  -H ^"content-type: application/json^" ^',
+    '  --data-raw ^"^{^\\^"a^\\^":^\\^"1^^2 ^\\^\\n^\\^"^}^',
+    "",
+    'end^"',
+  ];
+  for (const lineEnd of ["\n", "\r\n"]) {
+    expect(parseCurl(text.join(lineEnd))).toEqual({
+      draft: {
+        method: "POST", url: "https://a.b/x?a=1&b=%20", http1Only: false,
+        headers: [["accept", "*/*"], ["content-type", "application/json"]], body: '{"a":"1^2 \\n"}\nend',
+      },
+      left: [], file: false,
+    });
+  }
+  expect(parseCurl("curl https://a.b/?a=1^&b=2 -d x")!.draft.url).toBe("https://a.b/?a=1&b=2");
+  expect(parseCurl('curl ^"https://a.b')).toBeNull();
+  // In other shells, ^ is an ordinary character.
+  expect(parseCurl(`curl 'https://a.b' -d '^"a^"'`)!.draft.body).toBe('^"a^"');
+});
+
+test("of several cURL commands, only the first is taken", () => {
+  const first = "curl 'https://a.example/one' -H 'X-One: 1'";
+  const second = "curl 'https://b.example/two' -X 'DELETE' -H 'Authorization: Bearer s'";
+  const cmd = 'curl ^"https://a.example/one^" ^\r\n  -H ^"X-One: 1^"';
+  for (const text of [
+    `${first}\n\n${second}`, `${first}\r\n${second}`, `${first}; ${second}`, `${first};${second}`, `${first} && ${second}`,
+    `${first} & ${second}`, `${first}|${second}`, `${first} > one.json\n${second}`, `${first}\n- ${second}`,
+    `$ ${first}\nIt's "fine\n$ ${second}`, `${first} --next 'https://b.example' -H 'Authorization: Bearer s'`,
+    `${cmd} &\r\n\r\n${second}`,
+  ]) {
+    expect(parseCurl(text)).toEqual({
+      draft: { method: "GET", url: "https://a.example/one", headers: [["X-One", "1"]], body: "", http1Only: false },
+      left: ["the other commands"], file: false,
+    });
+  }
+  // One command, although nothing says that its lines go on.
+  expect(parseCurl("curl https://a.b/?c=1&d=2;e\n  -H 'x: y'\n--data-raw 'a\n\ncurl b'\n")).toMatchObject({
+    draft: { url: "https://a.b/?c=1&d=2;e", headers: [["x", "y"], expect.anything()], body: "a\n\ncurl b" }, left: [],
+  });
+  expect(parseCurl("curl https://a.b | jq .")!.left).toEqual([]);
+});
+
+test("long cURL commands are read fast", () => {
+  const start = performance.now();
+  for (const part of ["\n", ";", "x;", "^", " -H a:b", " --json x", "\\\n", "'a'"]) {
+    parseCurl(`curl https://a.b ${part.repeat(100_000)}`);
+    parseCurl(`curl https://a.b\nx ${part.repeat(100_000)}`);
+  }
+  expect(performance.now() - start).toBeLessThan(4000);
+});
+
+test("options and data are read like curl does", () => {
+  const draft = (text: string) => parseCurl(text)!.draft;
+  for (const option of ["--max-redirs 5", "-D -", "-r 0-9", "-sSK f", "--noproxy '*'", "--not-yet-known 5"]) {
+    expect(draft(`curl ${option} https://a.b/x`).url).toBe("https://a.b/x");
+  }
+  const lines = '{"index":{}}\n{"a":1}\n';
+  expect(draft(`curl https://a.b -d '${lines}'`).body).toBe(lines);
+  expect(draft("curl -d '' https://a.b")).toMatchObject({ method: "POST", body: "" });
+  expect(draft("curl -G -d '' https://a.b")).toMatchObject({ method: "GET", url: "https://a.b", headers: [] });
+  expect(draft("curl 'https://a.b' -X 'POST' -H 'Content-Type:' --data-raw 'x'").headers).toEqual([]);
+});
+
 test("addresses are pasted, too", () => {
   expect(fromPaste(" https://a.b/c \n")!.draft).toMatchObject({ method: "GET", url: "https://a.b/c" });
   expect(fromPaste("hello https://a.b")).toBeNull();
