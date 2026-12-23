@@ -173,11 +173,16 @@ interface Item {
 
 /** A list, and the chosen item in full. A single item needs no list. */
 function Items({ items, empty }: { items: Item[]; empty: string }) {
+  if (items.length === 0) return <p className="empty">{empty}</p>;
+  if (items.length === 1) return <div className="body">{items[0]!.content}</div>;
+  return <List items={items} />;
+}
+
+/** On its own, because the rows in view are worked out when it appears. */
+function List({ items }: { items: Item[] }) {
   const [chosen, setChosen] = useState<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const rows = useRows(scroller, items.length, ROW_HEIGHT);
-  if (items.length === 0) return <p className="empty">{empty}</p>;
-  if (items.length === 1) return <div className="body">{items[0]!.content}</div>;
   const item = chosen === null ? undefined : items[chosen];
   return (
     <div className="messages">
@@ -189,7 +194,7 @@ function Items({ items, empty }: { items: Item[]; empty: string }) {
               <button
                 key={index}
                 aria-pressed={index === chosen}
-                style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}
+                style={{ transform: `translateY(${rows.top(index)}px)` }}
                 onClick={() => setChosen(index === chosen ? null : index)}
               >
                 <small>{index + 1}</small>

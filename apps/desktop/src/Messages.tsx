@@ -12,19 +12,24 @@ export function Messages({ backend, detail }: { backend: Backend; detail: FlowDe
   const [chosen, setChosen] = useState<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const { id } = detail;
-  const total = detail.messages - detail.messagesEvicted;
+  /** The place after the last loaded message, counted from the start of the socket. */
+  const [loaded, setLoaded] = useState(0);
 
   // Messages arrive in pieces. Each piece leads to the next until all are here.
   useEffect(() => {
-    if (messages.length >= total) return;
+    // Those that were removed since then still count.
+    const next = Math.max(loaded, detail.messagesEvicted);
+    if (next >= detail.messages) return;
     let current = true;
-    void backend.messages(id, detail.messagesEvicted + messages.length).then((more) => {
-      if (current && more.length > 0) setMessages((known) => [...known, ...more]);
+    void backend.messages(id, next).then((more) => {
+      if (!current || more.length === 0) return;
+      setMessages((known) => [...known, ...more]);
+      setLoaded(next + more.length);
     });
     return () => {
       current = false;
     };
-  }, [backend, id, total, detail.messagesEvicted, messages.length]);
+  }, [backend, id, detail.messages, detail.messagesEvicted, loaded]);
 
   const rows = useRows(scroller, messages.length, ROW_HEIGHT);
   const message = chosen === null ? undefined : messages[chosen];
@@ -44,7 +49,7 @@ export function Messages({ backend, detail }: { backend: Backend; detail: FlowDe
                 key={index}
                 className={row.toServer ? "sent" : "received"}
                 aria-pressed={index === chosen}
-                style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}
+                style={{ transform: `translateY(${rows.top(index)}px)` }}
                 onClick={() => setChosen(index === chosen ? null : index)}
               >
                 <i aria-label={row.toServer ? "sent" : "received"}>{row.toServer ? "↑" : "↓"}</i>

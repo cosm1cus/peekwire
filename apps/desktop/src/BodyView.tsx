@@ -67,6 +67,12 @@ export function BodyView({ backend, id, url, isGraphQl, request, info, mime, onT
     };
   }, [backend, id, request, type, isSpecial, info.kept]);
 
+  // Of a part, the whole is copied.
+  const isCut = content?.note === "cut";
+  useEffect(() => {
+    if (isCut) onText(null);
+  }, [isCut, onText]);
+
   if (error) return <p className="empty">{error}</p>;
   if (info.evicted) {
     return <p className="empty">This content ({size(info.size)}) was removed to free memory.</p>;
@@ -81,7 +87,7 @@ export function BodyView({ backend, id, url, isGraphQl, request, info, mime, onT
   return (
     <div className="body">
       {notes.length > 0 && <p className="body-note">{notes.join(" ")}</p>}
-      {content.note === "cut" && (
+      {isCut && (
         <p className="body-note">
           The first {size(limit)}.{" "}
           <button onClick={() => setLimit(EVERYTHING)}>Load all</button>
@@ -90,8 +96,7 @@ export function BodyView({ backend, id, url, isGraphQl, request, info, mime, onT
       <ContentView
         data={content.data}
         mime={mime}
-        // Of a part, the whole is copied.
-        onText={content.note === "cut" ? undefined : onText}
+        onText={isCut ? undefined : onText}
         special={
           special && {
             name: SPECIAL_NAMES[special.kind],
@@ -179,14 +184,14 @@ const HEX_HEIGHT = 18;
 
 function Hex({ data }: { data: Uint8Array }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const { indexes, total } = useRows(scroller, Math.ceil(data.length / 16), HEX_HEIGHT);
+  const { indexes, total, top } = useRows(scroller, Math.ceil(data.length / 16), HEX_HEIGHT);
   return (
     <div className="hex" ref={scroller} tabIndex={0}>
       <div style={{ height: total, position: "relative" }}>
         {indexes.map((index) => {
           const line = hexLine(data, index);
           return (
-            <pre key={index} style={{ transform: `translateY(${index * HEX_HEIGHT}px)` }}>
+            <pre key={index} style={{ transform: `translateY(${top(index)}px)` }}>
               <i>{line.offset}</i> {line.hex}  <b>{line.text}</b>
             </pre>
           );

@@ -20,6 +20,7 @@ import { sameProgram, toProgram } from "./programs";
 import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
 import { all, extend, NOTHING_SELECTED, one, toggle } from "./selection";
 import { Traffic } from "./traffic";
+import { placeAt } from "./useRows";
 
 const flow = (id: number, change: Partial<Summary> = {}): Summary => ({
   id,
@@ -177,6 +178,26 @@ test("numbers for people", () => {
     "0 B", "999 B", "1.0 kB", "10 kB", "999 kB", "1.0 MB", "5.0 GB",
   ]);
   expect([0.2, 12.4, 999.6, 61_000].map(duration)).toEqual(["<1 ms", "12 ms", "1.0 s", "1 min 1 s"]);
+});
+
+test("lists higher than an element can be are seen to their end", () => {
+  const start = { scrollTop: 0, shift: 0 };
+  expect(placeAt(9000, 300, 90_000, start)).toEqual({ scrollTop: 9000, shift: 0 });
+  // 64 MB in lines of 16 bytes.
+  const full = 4 * 1024 * 1024 * 18;
+  const max = 10_000_000;
+  const place = (scrollTop: number, last = start) => placeAt(scrollTop, 300, full, last);
+  // The wheel leaves nothing out.
+  expect(place(100)).toEqual({ scrollTop: 100, shift: 0 });
+  // The scroll bar goes to the same part, and the wheel goes on from there.
+  const middle = place((max - 300) / 2);
+  expect(middle.scrollTop + middle.shift).toBe((full - 300) / 2);
+  expect(place(middle.scrollTop - 100, middle).shift).toBe(middle.shift);
+  // The last row ends where the element does, and the first begins there.
+  for (const last of [start, middle, { scrollTop: max - 400, shift: 5 }]) {
+    expect(place(max - 300, last).shift).toBe(full - max);
+    expect(place(0, last).shift).toBe(0);
+  }
 });
 
 test("text and binary content", () => {

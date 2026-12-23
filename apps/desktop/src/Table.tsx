@@ -40,7 +40,7 @@ export function Table({ view, selection, onSelect, onPick, onCopy, onMenu, onSor
   const head = useRef<HTMLDivElement>(null);
   /** New rows are followed while the end is in view, until one is chosen. */
   const atEnd = useRef(true);
-  const { indexes, total, show } = useRows(scroller, rows.length, ROW_HEIGHT);
+  const { indexes, total, top, show } = useRows(scroller, rows.length, ROW_HEIGHT);
 
   const [layout, setLayout] = useState(loadLayout);
   const change = (next: Layout) => {
@@ -232,6 +232,7 @@ export function Table({ view, selection, onSelect, onPick, onCopy, onMenu, onSor
                     key={flow.id}
                     flow={flow}
                     index={index}
+                    top={top(index)}
                     columns={columns}
                     selected={selection.ids.has(flow.id)}
                     onDown={onDown}
@@ -335,12 +336,13 @@ function Head({ column, sort, onSort, onWidth, onFit }: HeadProps) {
 interface RowProps {
   flow: Summary;
   index: number;
+  top: number;
   columns: Column[];
   selected: boolean;
   onDown(id: number, event: MouseEvent): void;
 }
 
-const Row = memo(function Row({ flow, index, columns, selected, onDown }: RowProps) {
+const Row = memo(function Row({ flow, index, top, columns, selected, onDown }: RowProps) {
   const classes = ["row", isFailed(flow) && "failed", isOpaque(flow) && "tunnel"];
   return (
     <div
@@ -350,7 +352,7 @@ const Row = memo(function Row({ flow, index, columns, selected, onDown }: RowPro
       aria-rowindex={index + 2}
       aria-selected={selected}
       className={classes.filter(Boolean).join(" ")}
-      style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}
+      style={{ transform: `translateY(${top}px)` }}
       onMouseDown={(event) => onDown(flow.id, event)}
     >
       {columns.map(({ key, end }) => (
