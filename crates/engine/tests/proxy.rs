@@ -1018,7 +1018,11 @@ async fn successes_count_even_if_rules_replace_the_server() {
     for _ in 0..3 {
         let refused = proxy.try_tls(9, &["http/1.1"], RootCertStore::empty());
         assert!(refused.await.is_err());
+        // Both are counted only once the name of the application is overdue.
+        let counted = Duration::from_millis(500);
+        tokio::time::sleep(counted).await;
         proxy.tls(9, &["http/1.1"]).await;
+        tokio::time::sleep(counted).await;
     }
     assert_eq!(proxy.rejections.list(), []);
 }
