@@ -672,6 +672,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reverse_ports_do_not_lead_to_this_computer_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Arc::new(Session::open(dir.path().to_owned()).unwrap());
+        for lan in peekwire_platform::lan_addresses() {
+            let target = format!("http://{}:4567", lan.address);
+            let reverse = vec![peekwire_engine::Reverse { port: 4567, target }];
+            let error = session.set_reverse(reverse).await.unwrap_err();
+            assert!(error.contains("PeekWire itself"), "{error}");
+        }
+    }
+
+    #[tokio::test]
     async fn without_its_password_the_other_proxy_is_still_used() {
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let dir = tempfile::tempdir().unwrap();

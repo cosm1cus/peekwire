@@ -1,5 +1,6 @@
 //! Turning a recorded request back into one that can be sent.
 
+use peekwire_core::Url;
 use peekwire_engine::{Direction, Header, OutgoingRequest};
 
 use crate::flow::{ContentNote, Flow, FlowKind};
@@ -25,17 +26,32 @@ impl Flow {
         if self.request_body.is_partial() {
             return Err("the body of this request was not kept in full".to_owned());
         }
+        let mut headers = if self.request_body.decoded {
+            without_encoding(&self.request_headers)
+        } else {
+            self.request_headers.clone()
+        };
+        headers.retain(|header| !self.follows_from_url(header));
         Ok(OutgoingRequest {
             method: self.method.clone(),
             url: self.url.clone(),
-            headers: if self.request_body.decoded {
-                without_encoding(&self.request_headers)
-            } else {
-                self.request_headers.clone()
-            },
+            headers,
             body: self.request_body.data().to_vec().into(),
             http1_only: self.request_version.starts_with("HTTP/1"),
         })
+    }
+
+    /// Whether this is the `Host` that belongs to the address. It is added again
+    /// when the request is sent, by then perhaps to another address.
+    fn follows_from_url(&self, header: &Header) -> bool {
+        let Some(url) = Url::parse(&self.url) else {
+            return false;
+        };
+        header.name.eq_ignore_ascii_case("host")
+            && std::str::from_utf8(&header.value).is_ok_and(|host| {
+                let named = format!("{}://{host}/", url.scheme());
+                Url::parse(&named).is_some_and(|named| named.same_origin(&url))
+            })
     }
 
     /// The same request, ready to be edited.
@@ -87,5 +103,19 @@ mod tests {
         assert_eq!(flow.to_draft().unwrap().1, Draft::Opaque);
         flow.request_body.push(b"more", 0);
         assert!(flow.to_request().is_err());
+    }
+
+    #[test]
+    fn the_host_follows_the_address_unless_the_application_chose_another() {
+        let sent = |url: &str, host: &'static str| {
+            let mut flow = Flow::new(FlowId(1), FlowKind::Http, "GET", url.into());
+            flow.request_headers = vec![Header::new("Host", host)];
+            flow.to_request().unwrap().headers.len()
+        };
+        assert_eq!(sent("https://a.b/x", "A.b"), 0);
+        assert_eq!(sent("https://a.b/x", "a.b:443"), 0);
+        assert_eq!(sent("http://a.b:8080/x", "a.b:8080"), 0);
+        assert_eq!(sent("http://a.b:8080/x", "a.b"), 1);
+        assert_eq!(sent("https://1.2.3.4/x", "a.b"), 1);
     }
 }

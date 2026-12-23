@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use peekwire_core::Url;
 use peekwire_engine::{ClientIdentity, Device, Reverse, UpstreamProxy};
 use peekwire_platform::{LanAddress, lan_addresses, load_secret, read_certificate, save_secret};
 use peekwire_protocols::Schemas;
@@ -96,6 +97,15 @@ impl Session {
             let is_used = reverse[..i].iter().any(|other| other.port == one.port);
             if is_used || one.port == own {
                 return Err(format!("the port {} is used twice", one.port));
+            }
+            // The engine knows only the other names of this computer.
+            let target = Url::parse(one.target.trim());
+            let is_ours = |port| reverse.iter().any(|other| other.port == port);
+            if target.is_some_and(|to| is_ours(to.port) && is_own_address(to.host)) {
+                return Err(format!(
+                    "{}: the server cannot be PeekWire itself",
+                    one.port
+                ));
             }
         }
         self.restart(|settings| settings.reverse = reverse.iter().map(Into::into).collect())
@@ -229,13 +239,17 @@ pub(super) fn check_upstream(settings: &Settings) -> Result<(), String> {
     if host.is_empty() || *port == 0 || host.contains(['/', '@', ' ']) {
         return Err("enter the host and the port of the other proxy".to_owned());
     }
-    let is_here = UpstreamProxy::is_this_computer(host)
-        || host.parse().is_ok_and(|host: IpAddr| {
-            let mut own = lan_addresses().into_iter();
-            own.any(|lan| IpAddr::from(lan.address) == host)
-        });
+    let is_here = UpstreamProxy::is_this_computer(host) || is_own_address(host);
     if is_here && *port == settings.port {
         return Err("the other proxy cannot be PeekWire itself".to_owned());
     }
     Ok(())
+}
+
+/// Whether this is the address of this computer in its network.
+fn is_own_address(host: &str) -> bool {
+    host.parse().is_ok_and(|host: IpAddr| {
+        let mut own = lan_addresses().into_iter();
+        own.any(|lan| IpAddr::from(lan.address) == host)
+    })
 }
