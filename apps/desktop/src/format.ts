@@ -27,29 +27,56 @@ export function time(ms: number): string {
   );
 }
 
+/** Room for the spaces in front of the lines. A string cannot hold much more. */
+const MAX_INDENT = 200_000_000;
+
+/** The place after a string that begins at `start`, or -1 if it does not end. */
+function stringEnd(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') return i + 1;
+    if (char === "\\") i++;
+  }
+  return -1;
+}
+
 /**
  * Indent JSON without parsing it. Parsing would change what is shown: long
  * numbers lose digits and repeated keys disappear. Returns `null` if the text
- * is not JSON.
+ * is not JSON, or nested so deeply that it would grow without measure.
  */
 export function prettyJson(text: string): string | null {
-  const token = /\s*(?:([{}[\],:])|("(?:[^"\\]|\\.)*")|([^\s{}[\],:"]+))\s*/y;
+  // A pattern for whole strings would run out of stack in a very long one.
+  const token = /\s*(?:([{}[\],:])|(")|([^\s{}[\],:"]+))/y;
+  const end = text.trimEnd().length;
   const stack: string[] = [];
   const out: string[] = [];
   let previous = "";
   let position = 0;
-  const line = () => out.push("\n", "  ".repeat(stack.length));
-  while (position < text.length) {
+  let indent = 0;
+  const line = () => {
+    indent += 2 * stack.length;
+    out.push("\n", "  ".repeat(stack.length));
+  };
+  while (position < end) {
+    if (indent > MAX_INDENT) return null;
     token.lastIndex = position;
     const match = token.exec(text);
     if (!match) return null;
     position = token.lastIndex;
-    const [, mark, string, word] = match;
-    if (string !== undefined || word !== undefined) {
+    const [, mark, quote, word] = match;
+    if (quote !== undefined || word !== undefined) {
       if (word !== undefined && !/^(true|false|null|-?\d[\d.eE+-]*)$/.test(word)) return null;
       if (previous === "value" || previous === "}" || previous === "]") return null;
       if (previous === "{" || previous === "[") line();
-      out.push(string ?? word ?? "");
+      if (word !== undefined) {
+        out.push(word);
+      } else {
+        const start = position - 1;
+        position = stringEnd(text, start);
+        if (position < 0) return null;
+        out.push(text.slice(start, position));
+      }
       previous = "value";
       continue;
     }

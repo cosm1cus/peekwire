@@ -158,6 +158,15 @@ test("JSON is indented without changing its content", () => {
   expect(prettyJson(nested)).toBe(JSON.stringify(JSON.parse(nested), null, 2));
 });
 
+test("very long or deep JSON does no harm", () => {
+  for (const part of ["a", "\\n"]) {
+    const long = JSON.stringify(part.repeat(10_000_000));
+    // The comparison of Vitest would print it.
+    expect(prettyJson(`[${long}]`) === `[\n  ${long}\n]`).toBe(true);
+  }
+  expect(prettyJson("[".repeat(100_000) + "]".repeat(100_000))).toBeNull();
+});
+
 test.each(["", "{", '{"a"}x', "[1 2]", "{]", "hello", '{"a":}', "[1,]", "[,1]", '"open', "a:1", "1,2"])(
   "%j is not JSON",
   (text) => expect(prettyJson(text)).toBeNull(),
