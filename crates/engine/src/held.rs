@@ -2,6 +2,7 @@ use std::{
     collections::VecDeque,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -13,9 +14,13 @@ use rama::{
         body::{Frame, SizeHint, StreamingBody, util::BodyExt},
     },
 };
+use tokio::time::timeout;
 
 /// Larger bodies are passed on as they are, compressed or not.
 const MAX_HELD: usize = 16 * 1024 * 1024;
+/// A body that pauses for longer may have no end, and the other side may be
+/// waiting for what is there already.
+const MAX_PAUSE: Duration = Duration::from_secs(10);
 
 /// A body that was read ahead so that rules can work on it.
 pub(crate) struct Held {
@@ -23,7 +28,8 @@ pub(crate) struct Held {
     pub(crate) text: Option<String>,
     /// There is content, but not as text.
     pub(crate) opaque: bool,
-    pub(crate) too_large: bool,
+    /// Why it was not read to its end.
+    pub(crate) gave_up: Option<&'static str>,
     /// The body as it came.
     pub(crate) original: Body,
 }
@@ -33,19 +39,31 @@ impl Held {
         Self {
             text: None,
             opaque: !body.is_end_stream(),
-            too_large: false,
+            gave_up: None,
             original: body,
         }
     }
 
-    pub(crate) async fn read(mut body: Body, headers: &[Header]) -> Self {
+    pub(crate) async fn read(body: Body, headers: &[Header]) -> Self {
+        Self::read_with(body, headers, MAX_PAUSE).await
+    }
+
+    async fn read_with(mut body: Body, headers: &[Header], max_pause: Duration) -> Self {
         let mut frames = VecDeque::new();
         let mut data = Vec::new();
         let mut is_whole = false;
+        let mut gave_up = None;
         while data.len() <= MAX_HELD {
-            let Some(frame) = body.frame().await else {
-                is_whole = true;
-                break;
+            let frame = match timeout(max_pause, body.frame()).await {
+                Ok(Some(frame)) => frame,
+                Ok(None) => {
+                    is_whole = true;
+                    break;
+                }
+                Err(_) => {
+                    gave_up = Some("takes too long");
+                    break;
+                }
             };
             if let Ok(frame) = &frame
                 && let Some(part) = frame.data_ref()
@@ -58,13 +76,15 @@ impl Held {
                 break;
             }
         }
-        let too_large = data.len() > MAX_HELD;
+        if data.len() > MAX_HELD {
+            gave_up = Some("is too large");
+        }
         let is_empty = is_whole && data.is_empty();
         let text = is_whole.then(|| text(data, headers)).flatten();
         Self {
             opaque: text.is_none() && !is_empty,
             text,
-            too_large,
+            gave_up,
             original: Body::new(Replay {
                 frames,
                 rest: body,
@@ -136,4 +156,27 @@ pub(crate) fn longer(hint: SizeHint, by: u64) -> SizeHint {
         longer.set_upper(upper + by);
     }
     longer
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use futures_util::{StreamExt, stream};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_body_that_pauses_is_passed_on() {
+        let (sender, receiver) = tokio::sync::oneshot::channel::<Bytes>();
+        let first = stream::once(async { Bytes::from_static(b"first ") });
+        let later = stream::once(async { receiver.await.unwrap() });
+        let body = Body::from_stream(first.chain(later).map(Ok::<_, Infallible>));
+        let held = Held::read_with(body, &[], Duration::from_millis(50)).await;
+        assert!(held.gave_up.is_some() && held.text.is_none() && held.opaque);
+
+        sender.send(Bytes::from_static(b"second")).unwrap();
+        let whole = held.original.collect().await.unwrap().to_bytes();
+        assert_eq!(whole, "first second");
+    }
 }

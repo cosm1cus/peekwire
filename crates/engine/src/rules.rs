@@ -238,7 +238,7 @@ impl Rules {
                 if paused.response.is_some() {
                     return Err("the request was already sent".to_owned());
                 }
-                crate::change::check_request(request)?;
+                crate::change::check_request(request, &paused.request)?;
             }
             Decision::Response(response) => crate::change::check_response(response)?,
             Decision::Continue | Decision::Stop => {}

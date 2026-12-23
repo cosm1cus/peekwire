@@ -349,6 +349,10 @@ async fn map_local_answers_with_text_files_and_folders() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.json"), "{}").unwrap();
     std::fs::write(dir.path().join("index.html"), "home").unwrap();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    encoder.write_all(b"small").unwrap();
+    let small = dir.path().join("a.js.gz");
+    std::fs::write(&small, encoder.finish().unwrap()).unwrap();
     let file = dir.path().join("a.json");
     let origin = secure_origin("a").await;
     let port = origin.addr.port();
@@ -362,6 +366,8 @@ async fn map_local_answers_with_text_files_and_folders() {
               "body": { "file": file } },
             { "kind": "mapLocal", "match": { "url": "localhost/dir/*" }, "status": 200,
               "body": { "file": dir.path() } },
+            { "kind": "mapLocal", "match": { "url": "localhost/small" }, "status": 200,
+              "headers": [["Content-Encoding", "gzip"]], "body": { "file": small } },
         ]),
     );
     let reply = ask(&proxy, port, "PUT", "/text", "content").await;
@@ -377,6 +383,11 @@ async fn map_local_answers_with_text_files_and_folders() {
     assert_eq!(
         ask(&proxy, port, "GET", "/dir/a.json?v", "").await.body,
         "{}"
+    );
+    let reply = ask(&proxy, port, "GET", "/small", "").await;
+    assert_eq!(
+        (reply.body.as_str(), reply.header("content-encoding")),
+        ("small", "gzip")
     );
     for missing in ["/dir/no", "/dir/..%2f..%2fx"] {
         assert_eq!(ask(&proxy, port, "GET", missing, "").await.status, 404);
@@ -602,18 +613,44 @@ async fn breakpoints_can_stop_a_request_and_forget_those_who_left() {
         ("user", "mine")
     );
 
+    let failures = |proxy: &TestProxy| {
+        let events = proxy.events().into_iter();
+        events.filter(|e| matches!(e, Event::Failed { .. })).count()
+    };
+    assert_eq!(failures(&proxy), 1);
     // Over HTTP/2, the proxy learns at once that the application gave up.
     tokio::select! {
         _ = ask_http2(&proxy, nobody, "/") => panic!("nobody answered"),
         _ = paused(&proxy) => {}
     }
     timeout(LIMIT, async {
-        while !proxy.rules.paused().is_empty() {
+        while !proxy.rules.paused().is_empty() || failures(&proxy) < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
+}
+
+/// The rule may be made by AI, but the decision is the user's.
+#[tokio::test]
+async fn users_can_send_a_paused_request_elsewhere() {
+    let other = plain_origin("other").await;
+    let proxy = TestProxy::start(vec![]).await;
+    use_rules(
+        &proxy,
+        json!([{ "kind": "breakpoint", "byAi": true, "match": { "url": "a.invalid" }, "request": true, "response": false }]),
+    );
+    let app = ask_plain(&proxy, "http://a.invalid/x");
+    let user = async {
+        let stop = paused(&proxy).await;
+        let mut request = stop.request;
+        request.url = format!("http://{other}/y");
+        let decision = Decision::Request(request);
+        proxy.rules.resume(stop.id, decision).unwrap();
+    };
+    let reply = tokio::join!(app, user).0;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
 }
 
 #[tokio::test]
@@ -633,6 +670,113 @@ async fn dns_rules_give_a_host_another_address() {
     });
     assert_eq!(address.await, origin);
     assert_eq!(applied(&proxy), ["DNS"]);
+}
+
+#[tokio::test]
+async fn dns_rules_can_be_about_one_port() {
+    let origin = plain_origin("a").await;
+    let proxy = TestProxy::start(vec![]).await;
+    let place = format!("api.example.invalid:{}", origin.port());
+    let rule =
+        |place: &str| json!([{ "kind": "dns", "match": { "url": place }, "address": "127.0.0.1" }]);
+    use_rules(&proxy, rule(&place));
+    let reply = ask_plain(&proxy, &format!("http://{place}/")).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    use_rules(&proxy, rule("api.example.invalid:1"));
+    let reply = ask_plain(&proxy, &format!("http://{place}/")).await;
+    assert!(reply.starts_with("HTTP/1.1 502"), "{reply}");
+}
+
+/// Passes requests on, and speaks WebSocket over HTTP/2. Echoes `x-test`.
+async fn http2_socket_origin() -> Origin {
+    let answer = |mut req: Request<Incoming>| async move {
+        let mut response = Response::new(Full::new(Bytes::new()));
+        if let Some(value) = req.headers().get("x-test") {
+            response.headers_mut().insert("x-test", value.clone());
+        }
+        if req.method() == hyper::Method::CONNECT {
+            let upgraded = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move { echo(TokioIo::new(upgraded.await.unwrap())).await });
+        }
+        Ok::<_, Infallible>(response)
+    };
+    let (addr, root) = tls_origin(&["h2"], move |io| async move {
+        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .enable_connect_protocol()
+            .serve_connection(TokioIo::new(io), service_fn(answer))
+            .await;
+    })
+    .await;
+    Origin {
+        addr,
+        root,
+        requests: Arc::default(),
+    }
+}
+
+async fn echo(io: impl AsyncRead + AsyncWrite + Unpin) {
+    let role = tokio_tungstenite::tungstenite::protocol::Role::Server;
+    let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(io, role, None).await;
+    while let Some(Ok(message)) = socket.next().await {
+        if message.is_text() {
+            socket.send(message).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn sockets_over_http2_can_be_changed_and_mapped() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (io, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(io).await.unwrap();
+        let _ = socket.next().await;
+        socket.send(Message::text("other")).await.unwrap();
+        let _ = socket.next().await;
+    });
+    let origin = http2_socket_origin().await;
+    let proxy = TestProxy::start(vec![origin.root]).await;
+    let set_header =
+        json!({ "on": "request", "change": "setHeader", "name": "X-Test", "value": "1" });
+    use_rules(
+        &proxy,
+        json!([
+            { "kind": "rewrite", "match": { "url": "localhost" }, "edits": [set_header] },
+            { "kind": "mapRemote", "match": { "url": "localhost/mapped" }, "to": format!("http://{other}") },
+        ]),
+    );
+    let port = origin.addr.port();
+    let io = proxy.tls(port, &["h2"]).await;
+    let (mut client, connection) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(io))
+            .await
+            .unwrap();
+    tokio::spawn(connection);
+    let url = |path: &str| format!("https://{HOST}:{port}{path}");
+    // Only now it is known that the server speaks it.
+    let first = Request::get(url("/")).body(Full::<Bytes>::default());
+    client.send_request(first.unwrap()).await.unwrap();
+
+    for (path, header, reply) in [("/", Some("1"), "hello"), ("/mapped", None, "other")] {
+        let request = Request::connect(url(path))
+            .extension(hyper::ext::Protocol::from_static("websocket"))
+            .header("sec-websocket-version", "13")
+            .body(Full::default())
+            .unwrap();
+        let response = timeout(LIMIT, client.send_request(request)).await;
+        let response = response.unwrap().unwrap();
+        assert_eq!(response.status(), 200, "{:#?}", proxy.events());
+        let seen = response.headers().get("x-test");
+        assert_eq!(seen.map(|value| value.to_str().unwrap()), header);
+        let io = TokioIo::new(hyper::upgrade::on(response).await.unwrap());
+        let role = tokio_tungstenite::tungstenite::protocol::Role::Client;
+        let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(io, role, None).await;
+        socket.send(Message::text("hello")).await.unwrap();
+        let answer = timeout(LIMIT, socket.next()).await.unwrap();
+        assert_eq!(answer.unwrap().unwrap(), Message::text(reply));
+    }
+    assert_eq!(notes(&proxy), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -797,8 +941,9 @@ async fn sockets_can_be_mapped_to_another_server() {
 #[tokio::test]
 async fn streams_and_huge_bodies_are_not_held_back() {
     let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
-        read_head(&mut io).await;
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: 1\n\n";
+        let request = read_head(&mut io).await;
+        let kind = request.split(' ').nth(1).unwrap().trim_start_matches('/');
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\ndata: 1\n\n");
         io.write_all(head.as_bytes()).await.unwrap();
         io.flush().await.unwrap();
         // Never ends on its own.
@@ -814,17 +959,23 @@ async fn streams_and_huge_bodies_are_not_held_back() {
               "function onRequest() {} function onResponse(r) { r.headers.set('X-Body', typeof r.body) }" },
         ]),
     );
-    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
-    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
-    io.write_all(request.as_bytes()).await.unwrap();
-    let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
-    assert!(head.contains("X-Body: object"), "{head}");
-    let mut event = [0; 7];
-    timeout(LIMIT, io.read_exact(&mut event))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&event, b"data: 1");
+    for kind in [
+        "text/event-stream",
+        "application/x-ndjson",
+        "application/json;stream=watch",
+    ] {
+        let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+        let request = format!("GET /{kind} HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+        io.write_all(request.as_bytes()).await.unwrap();
+        let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
+        assert!(head.contains("X-Body: object"), "{head}");
+        let mut event = [0; 7];
+        timeout(LIMIT, io.read_exact(&mut event))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&event, b"data: 1");
+    }
 
     let content = "x".repeat(17 * 1024 * 1024);
     let reply = ask(&proxy, big.addr.port(), "POST", "/", &content).await;

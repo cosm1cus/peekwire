@@ -49,10 +49,13 @@ pub(crate) enum Next {
     Stop,
 }
 
-/// Whether a request can be sent. The error is meant for the user.
-pub(crate) fn check_request(request: &RequestParts) -> Result<(), String> {
+/// Whether a request can be sent in place of `asked`. The error is meant for
+/// the user.
+pub(crate) fn check_request(request: &RequestParts, asked: &RequestParts) -> Result<(), String> {
     Url::parse(&request.url).ok_or("the address must look like https://example.com/path")?;
-    if Method::from_bytes(request.method.as_bytes()).is_err() || request.method == "CONNECT" {
+    // Over HTTP/2, applications open WebSockets with it.
+    let is_new_connect = request.method == "CONNECT" && asked.method != "CONNECT";
+    if Method::from_bytes(request.method.as_bytes()).is_err() || is_new_connect {
         return Err("this method cannot be sent".to_owned());
     }
     check_headers(&request.headers)
@@ -79,12 +82,21 @@ fn check_headers(headers: &[Header]) -> Result<(), String> {
 fn is_stream(headers: &[Header]) -> bool {
     find(headers, "content-type").is_some_and(|header| {
         let kind = header.value.to_ascii_lowercase();
-        let kinds: [&[u8]; 3] = [
+        let kinds: [&[u8]; 10] = [
             b"text/event-stream",
             b"application/grpc",
             b"application/connect+",
+            b"application/x-ndjson",
+            b"application/ndjson",
+            b"application/jsonl",
+            b"application/x-jsonlines",
+            b"application/json-seq",
+            b"application/stream+json",
+            b"multipart/x-mixed-replace",
         ];
+        let watch = b"stream=watch";
         kinds.iter().any(|stream| kind.starts_with(stream))
+            || kind.windows(watch.len()).any(|part| part == watch)
     })
 }
 
@@ -312,7 +324,7 @@ impl Exchange {
         if self.request == before {
             return false;
         }
-        if let Err(error) = check_request(&self.request) {
+        if let Err(error) = check_request(&self.request, &before) {
             self.note(rule, &format!("not applied, because {error}"));
             self.request = before;
             return false;
@@ -324,8 +336,13 @@ impl Exchange {
         if old.same_origin(&new) {
             return true;
         }
-        let is_map = matches!(rule.action(), Action::MapRemote { .. });
-        if rule.compiled.rule.by_ai && !is_map {
+        // The user allowed the address of a Map Remote rule, and decides at a
+        // breakpoint. AI clients cannot choose another server there.
+        let is_allowed = matches!(
+            rule.action(),
+            Action::MapRemote { .. } | Action::Breakpoint { .. }
+        );
+        if rule.compiled.rule.by_ai && !is_allowed {
             self.note(rule, "made by AI, so it may not send requests elsewhere");
             self.request = before;
             return false;
@@ -340,10 +357,10 @@ impl Exchange {
 
     async fn hold(&self, body: Body, headers: &[Header]) -> Held {
         let held = Held::read(body, headers).await;
-        if held.too_large {
+        if let Some(reason) = held.gave_up {
             self.recorder.record(Event::Note {
                 id: self.id,
-                text: "The body is too large for rules, so they left it as it is.".to_owned(),
+                text: format!("The body {reason} for rules, so they left it as it is."),
             });
         }
         held
@@ -417,7 +434,12 @@ impl Exchange {
                 }
             },
         };
+        let encoding = find(&headers, "content-encoding").cloned();
         replace_framing(&mut headers, content.len());
+        // A file is sent as it is, so the user may know that it is compressed.
+        if matches!(answer.body, LocalBody::File(_)) {
+            headers.extend(encoding);
+        }
         self.build(answer.status, &headers, content.into())
     }
 

@@ -8,7 +8,14 @@ use rama::{
     http::{
         Body, Request, Response, Version,
         body::{StreamingBody, util::BodyExt},
-        layer::upgrade::mitm::HttpUpgradeMitmRelayExtensions,
+        headers::HeaderMapExt,
+        layer::{
+            upgrade::mitm::HttpUpgradeMitmRelayExtensions,
+            version_adapter::{
+                ResponseVersionAdaptCtx, adapt_request_version, adapt_response_version,
+            },
+        },
+        proto::ext::Protocol,
         proxy::mitm::DefaultErrorResponse,
         ws::handshake::mitm::{
             WebSocketRelayDirection, WebSocketRelayInput, WebSocketRelayMessage,
@@ -192,9 +199,7 @@ where
                 let req = req.map(|body| self.tap(upload.apply(body), id, Direction::ToServer));
                 let result = match &self.shared.outside {
                     Some(outside) if is_elsewhere => {
-                        let req = address(req, &asked_url, &exchange.request.url);
-                        let result = outside.serve(req).await;
-                        result.map_err(|error| Failure::Elsewhere(format!("{error:#}")))
+                        serve_elsewhere(outside, req, &asked_url, &exchange.request.url).await
                     }
                     Some(_) => self.inner.serve(req).await.map_err(Failure::Inner),
                     None => {
@@ -264,6 +269,31 @@ enum Failure<E> {
 fn same_origin(a: &str, b: &str) -> bool {
     let (a, b) = (Url::parse(a), Url::parse(b));
     a.zip(b).is_none_or(|(a, b)| a.same_origin(&b))
+}
+
+/// Send a request to another server than that of its tunnel. A WebSocket that
+/// was asked for over HTTP/2 is opened over HTTP/1.1, which every server knows.
+async fn serve_elsewhere<E>(
+    outside: &Outside,
+    mut req: Request,
+    asked: &str,
+    url: &str,
+) -> Result<Response, Failure<E>> {
+    let mut socket = None;
+    if req.extensions().get_ref::<Protocol>().is_some() {
+        let mut asked = ResponseVersionAdaptCtx::from_request(&req);
+        adapt_request_version(&mut req, Version::HTTP_11)
+            .map_err(|error| Failure::Elsewhere(format!("{error:#}")))?;
+        asked.websocket_key = req.headers().typed_get();
+        socket = Some(asked);
+    }
+    let result = outside.serve(address(req, asked, url)).await;
+    let mut res = result.map_err(|error| Failure::Elsewhere(format!("{error:#}")))?;
+    if let Some(asked) = socket {
+        adapt_response_version(&mut res, &asked)
+            .map_err(|error| Failure::Elsewhere(format!("{error:#}")))?;
+    }
+    Ok(res)
 }
 
 /// Write the whole address into a request, for a client that connects by it.
