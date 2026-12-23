@@ -299,7 +299,14 @@ fn build(request: &OutgoingRequest, url: &Url<'_>, form: Form) -> Result<Request
     }
     for header in &request.headers {
         let name = header.name.to_ascii_lowercase();
-        if LEFT_OUT.contains(&name.as_str()) || (form == Form::Http2 && name == "host") {
+        // The only kind that HTTP/2 allows. Many gRPC servers insist on it.
+        let is_trailers = name == "te" && header.value.eq_ignore_ascii_case(b"trailers");
+        let is_left_out = match form {
+            Form::Http2 if is_trailers => false,
+            Form::Http2 if name == "host" => true,
+            _ => LEFT_OUT.contains(&name.as_str()),
+        };
+        if is_left_out {
             continue;
         }
         let name = HeaderName::from_bytes(header.name.as_bytes()).map_err(SendError::failed)?;
@@ -325,4 +332,30 @@ where
         frame.map_err(SendError::failed)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http2_requests_keep_the_te_header_of_grpc() {
+        let header = |name: &str, value: &'static str| Header::new(name, value);
+        let mut request = OutgoingRequest {
+            method: "POST".to_owned(),
+            url: "https://a.b/".to_owned(),
+            headers: vec![header("te", "trailers"), header("Connection", "TE")],
+            body: Bytes::new(),
+            http1_only: false,
+        };
+        let url = Url::parse("https://a.b/").unwrap();
+        let headers = |request: &OutgoingRequest, form| {
+            let request = build(request, &url, form).unwrap();
+            crate::change::headers(request.headers())
+        };
+        assert_eq!(headers(&request, Form::Http2), request.headers[..1]);
+        assert_eq!(headers(&request, Form::Origin), [header("Host", "a.b")]);
+        request.headers[0] = header("te", "gzip");
+        assert_eq!(headers(&request, Form::Http2), []);
+    }
 }
