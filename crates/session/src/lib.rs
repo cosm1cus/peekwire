@@ -41,7 +41,7 @@ use peekwire_platform::{
 use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{ClientInfo, Store};
 
-use crate::settings::{AiSettings, RejectedHost, ReverseSettings, Settings};
+use crate::settings::{AiSettings, RejectedHost, ReverseSettings, Settings, SettingsProblem};
 
 /// Starts this program as the guard described at [`Guard`].
 pub const GUARD_ARG: &str = "--restore-proxy-after-exit";
@@ -87,6 +87,7 @@ pub struct Session {
     starting_capture: Mutex<()>,
     /// Whether changes are kept for the next start.
     is_kept: bool,
+    settings_problem: Option<SettingsProblem>,
     inner: Mutex<Inner>,
 }
 
@@ -117,9 +118,11 @@ impl Session {
         if let Err(error) = system_proxy.restore() {
             eprintln!("cannot restore the system proxy: {error}");
         }
-        let settings = Settings::load(&dir);
+        let (settings, problem) = Settings::load(&dir);
         let rules = RuleBook::open(&dir, Arc::new(Rules::default()));
-        Self::new(dir, settings, rules, true)
+        let mut session = Self::new(dir, settings, rules, true)?;
+        session.settings_problem = problem;
+        Ok(session)
     }
 
     /// Use the certificate and the connections that the user set up, and leave
@@ -174,6 +177,7 @@ impl Session {
             capture: Mutex::default(),
             starting_capture: Mutex::default(),
             is_kept,
+            settings_problem: None,
             inner: Mutex::new(Inner {
                 settings,
                 proxy: Err("not started".to_owned()),
@@ -192,6 +196,23 @@ impl Session {
 
     pub fn settings(&self) -> Settings {
         self.lock().settings.clone()
+    }
+
+    /// Why the defaults are in use, although there were other settings.
+    pub fn settings_problem(&self) -> Option<&str> {
+        let problem = self.settings_problem.as_ref()?;
+        Some(&problem.reason)
+    }
+
+    /// Whether the settings can be saved. What goes into files of its own must
+    /// not be written either if they cannot: it may replace what is in use.
+    fn check_saving(&self) -> Result<(), String> {
+        match &self.settings_problem {
+            Some(problem) if problem.is_locked => {
+                Err(format!("nothing can be saved: {}", problem.reason))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The address of the running proxy, or why it does not run.
@@ -497,6 +518,7 @@ impl Session {
         if !self.is_kept {
             return Ok(());
         }
+        self.check_saving()?;
         // An older copy must not be written last.
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         self.settings()
@@ -567,5 +589,92 @@ impl From<&Rejection> for RejectedHost {
             host: rejection.host.clone(),
             app: rejection.app.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_cannot_be_read_are_not_overwritten() {
+        // One that cannot be opened, and one of a newer version.
+        for is_newer in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            let newer = r#"{"formatVersion":2,"port":"any"}"#;
+            if is_newer {
+                fs::write(&file, newer).unwrap();
+            } else {
+                fs::create_dir(&file).unwrap();
+            }
+            fs::create_dir(dir.path().join("client-certs")).unwrap();
+            let certificate = dir.path().join("client-certs/1.pem");
+            fs::write(&certificate, "old").unwrap();
+
+            let session = Session::open(dir.path().to_owned()).unwrap();
+            assert!(session.settings_problem().is_some());
+            if !is_newer {
+                // It can be written again later, when it is too late to read it.
+                fs::remove_dir(&file).unwrap();
+                fs::write(&file, newer).unwrap();
+            }
+            let hosts = vec!["a.example".to_owned()];
+            assert!(session.set_bypass(hosts).is_err());
+            assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+
+            let pem = dir.path().join("me.pem");
+            fs::write(
+                &pem,
+                format!("{}{}", session.ca.cert_pem(), session.ca.key_pem()),
+            )
+            .unwrap();
+            let added = session.add_certificate(&pem, "", "*".to_owned());
+            assert!(added.unwrap_err().contains("nothing can be saved"));
+            assert_eq!(fs::read_to_string(&certificate).unwrap(), "old");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_its_password_the_other_proxy_is_still_used() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.upstream.enabled = true;
+        settings.upstream.host = "127.0.0.1".to_owned();
+        settings.upstream.port = other.local_addr().unwrap().port();
+        settings.upstream.user = "me".to_owned();
+        settings.save(dir.path()).unwrap();
+        // Neither missing nor readable.
+        fs::create_dir(dir.path().join("upstream-password")).unwrap();
+        let wanted = Headless {
+            port: 0,
+            rules: RuleSet::default(),
+            bypass: Vec::new(),
+            reverse: Vec::new(),
+            ai: AiSettings::default(),
+        };
+        let session = Arc::new(Session::headless(dir.path().to_owned(), wanted).unwrap());
+        session.start_proxy().await;
+
+        let mut client = std::net::TcpStream::connect(session.proxy_addr().unwrap()).unwrap();
+        let request = "GET http://peekwire.test/x HTTP/1.1\r\nHost: peekwire.test\r\n\r\n";
+        client.write_all(request.as_bytes()).unwrap();
+        let asked = tokio::task::spawn_blocking(move || {
+            other.set_nonblocking(true).unwrap();
+            let since = std::time::Instant::now();
+            while since.elapsed().as_secs() < 20 {
+                if let Ok((asked, _)) = other.accept() {
+                    asked.set_nonblocking(false).unwrap();
+                    let mut line = String::new();
+                    std::io::BufRead::read_line(&mut std::io::BufReader::new(asked), &mut line)
+                        .unwrap();
+                    return line;
+                }
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("the other proxy was passed by");
+        });
+        assert!(asked.await.unwrap().contains("peekwire.test"));
     }
 }

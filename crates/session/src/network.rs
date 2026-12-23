@@ -43,17 +43,23 @@ impl Session {
             return Ok(());
         }
         check_upstream(settings)?;
-        let password = load_secret(&self.dir, PASSWORD_FILE)
-            .map_err(|e| format!("cannot read the password of the other proxy: {e}"))?;
+        let (password, result) = match load_secret(&self.dir, PASSWORD_FILE) {
+            Ok(password) => (password.unwrap_or_default(), Ok(())),
+            Err(e) => {
+                let error = format!("cannot read the password of the other proxy: {e}");
+                (String::new(), Err(error))
+            }
+        };
         let login = Some(wanted.user.clone()).filter(|user| !user.is_empty());
+        // Even without the password: being refused is better than going past it.
         self.upstream.set(Some(UpstreamProxy {
             kind: wanted.kind.into(),
             host: wanted.host.clone(),
             port: wanted.port,
-            login: login.map(|user| (user, password.unwrap_or_default())),
+            login: login.map(|user| (user, password)),
             direct: wanted.direct.clone(),
         }));
-        Ok(())
+        result
     }
 
     /// Send everything through another proxy, or not. A `password` of `None`
@@ -72,6 +78,7 @@ impl Session {
             check_upstream(&settings)?;
         }
         if let Some(password) = password {
+            self.check_saving()?;
             let password = Some(password.as_str()).filter(|password| !password.is_empty());
             save_secret(&self.dir, PASSWORD_FILE, password)
                 .map_err(|e| format!("cannot save the password: {e}"))?;
@@ -135,6 +142,7 @@ impl Session {
         if hosts.is_empty() {
             return Err("enter the host that wants this certificate".to_owned());
         }
+        self.check_saving()?;
         let pem = read_certificate(path, password).map_err(|e| e.to_string())?;
         ClientIdentity::from_pem(&hosts, &pem).map_err(|e| e.to_string())?;
         let id = {

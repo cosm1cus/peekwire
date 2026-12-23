@@ -8,6 +8,8 @@ use peekwire_engine::{Reverse, UpstreamKind};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
+/// Of the file. Grows when an older version could no longer read it.
+const FORMAT_VERSION: u32 = 1;
 const DEFAULT_PORT: u16 = 9090;
 const DEFAULT_AI_PORT: u16 = 9091;
 
@@ -130,7 +132,7 @@ impl Default for AiSettings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            format_version: 1,
+            format_version: FORMAT_VERSION,
             port: DEFAULT_PORT,
             bypass: Vec::new(),
             rejected: Vec::new(),
@@ -146,26 +148,60 @@ impl Default for Settings {
     }
 }
 
+/// Why the defaults are used although there is a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsProblem {
+    pub reason: String,
+    /// The file may be fine and must stay as it is.
+    pub is_locked: bool,
+}
+
 impl Settings {
     /// A damaged file is set aside rather than overwritten or fatal.
-    pub fn load(dir: &Path) -> Self {
+    pub fn load(dir: &Path) -> (Self, Option<SettingsProblem>) {
         let path = dir.join(FILE);
-        Self::read(dir).unwrap_or_else(|error| {
-            if error.kind() == io::ErrorKind::InvalidData {
-                let _ = fs::rename(&path, path.with_extension("json.damaged"));
+        match Self::read(dir) {
+            Ok(settings) => (settings, None),
+            Err(error) => {
+                let is_damaged = error.kind() == io::ErrorKind::InvalidData;
+                if is_damaged {
+                    let _ = fs::rename(&path, path.with_extension("json.damaged"));
+                }
+                let problem = SettingsProblem {
+                    reason: format!("the settings cannot be read: {error}"),
+                    // The next change must not wipe out what is there.
+                    is_locked: !is_damaged,
+                };
+                (Self::default(), Some(problem))
             }
-            Self::default()
-        })
+        }
     }
 
     /// Without a file, these are the defaults. A damaged one is left alone.
     pub fn read(dir: &Path) -> io::Result<Self> {
         match fs::read(dir.join(FILE)) {
-            Ok(text) => Ok(serde_json::from_slice(&text)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?),
+            Ok(text) => Self::parse(&text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
+    }
+
+    fn parse(text: &[u8]) -> io::Result<Self> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Head {
+            format_version: u32,
+        }
+        let damaged = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        // Before the rest, which a newer version may write in another way.
+        let head: Head = serde_json::from_slice(text).map_err(damaged)?;
+        if head.format_version > FORMAT_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "they were made by a newer PeekWire. Update PeekWire to use them",
+            ));
+        }
+        serde_json::from_slice(text).map_err(damaged)
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
@@ -187,7 +223,7 @@ mod tests {
     #[test]
     fn settings_survive_a_restart_and_damage() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        assert_eq!(Settings::load(dir.path()), (Settings::default(), None));
         let settings = Settings {
             port: 8888,
             bypass: vec!["*.bank.example".into()],
@@ -212,12 +248,14 @@ mod tests {
             ..Settings::default()
         };
         settings.save(dir.path()).unwrap();
-        assert_eq!(Settings::load(dir.path()), settings);
+        assert_eq!(Settings::load(dir.path()), (settings, None));
         // As written by an earlier version.
         fs::write(dir.path().join(FILE), r#"{"port":8888}"#).unwrap();
-        assert_eq!(Settings::load(dir.path()).port, 8888);
+        assert_eq!(Settings::load(dir.path()).0.port, 8888);
         fs::write(dir.path().join(FILE), "{").unwrap();
-        assert_eq!(Settings::load(dir.path()), Settings::default());
+        let (settings, problem) = Settings::load(dir.path());
+        assert_eq!(settings, Settings::default());
+        assert!(!problem.unwrap().is_locked);
         assert!(dir.path().join("settings.json.damaged").exists());
     }
 }
