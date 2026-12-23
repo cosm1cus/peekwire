@@ -1,5 +1,6 @@
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
@@ -39,15 +40,20 @@ impl SystemProxy {
     }
 
     pub fn enable(&self, addr: SocketAddr) -> Result<(), PlatformError> {
-        self.restore()?;
-        let previous = os::read()?;
+        self.restore_from(addr)?;
+        // If it points to us already, nobody knows what was there before.
+        let previous = os::without(&os::read()?, addr);
         let ours = os::ours(&previous, addr);
         if let Some(dir) = self.saved.parent() {
             fs::create_dir_all(dir)?;
         }
         // Renaming makes sure that the file is either whole or not there.
-        let new = self.saved.with_extension("new");
-        fs::write(&new, serde_json::to_vec_pretty(&Saved { addr, previous })?)?;
+        let new = self.unfinished();
+        let mut file = fs::File::create(&new)?;
+        file.write_all(&serde_json::to_vec_pretty(&Saved { addr, previous })?)?;
+        // Or a power cut could leave an empty file under the new name.
+        file.sync_all()?;
+        drop(file);
         fs::rename(&new, &self.saved)?;
         os::apply(&ours).inspect_err(|_| {
             let _ = self.restore();
@@ -56,18 +62,56 @@ impl SystemProxy {
 
     /// Put back the settings from before [`enable`](Self::enable), also after a
     /// crash. Settings changed by someone else in the meantime are left alone.
+    ///
+    /// Fails if the saved settings are damaged, and leaves them for
+    /// [`restore_from`](Self::restore_from).
     pub fn restore(&self) -> Result<(), PlatformError> {
-        let text = match fs::read(&self.saved) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
+        self.put_back(None)
+    }
+
+    /// Like [`restore`](Self::restore), but if the saved settings are damaged,
+    /// set them aside and switch the system proxy off if it points to `addr`,
+    /// where PeekWire listens or did last. Any other proxy stays.
+    pub fn restore_from(&self, addr: SocketAddr) -> Result<(), PlatformError> {
+        self.put_back(Some(addr))
+    }
+
+    fn put_back(&self, last: Option<SocketAddr>) -> Result<(), PlatformError> {
+        let Some(text) = read(&self.saved)? else {
+            return self.finish();
         };
-        let saved: Saved = serde_json::from_slice(&text)?;
-        if os::uses(&os::read()?, saved.addr) {
-            os::apply(&saved.previous)?;
+        match (serde_json::from_slice(&text), last) {
+            (Ok(saved), _) => {
+                undo(&saved)?;
+                fs::remove_file(&self.saved)?;
+            }
+            (Err(_), Some(addr)) => {
+                let now = os::read()?;
+                if os::uses(&now, addr) {
+                    os::apply(&os::without(&now, addr))?;
+                }
+                fs::rename(&self.saved, self.saved.with_extension("json.damaged"))?;
+            }
+            (Err(error), None) => return Err(error.into()),
         }
-        fs::remove_file(&self.saved)?;
         Ok(())
+    }
+
+    /// A power cut can undo the renaming but not the change after it. A file
+    /// that is not whole is from before any change.
+    fn finish(&self) -> Result<(), PlatformError> {
+        let new = self.unfinished();
+        let Some(text) = read(&new)? else {
+            return Ok(());
+        };
+        if let Ok(saved) = serde_json::from_slice(&text) {
+            undo(&saved)?;
+        }
+        Ok(fs::remove_file(new)?)
+    }
+
+    fn unfinished(&self) -> PathBuf {
+        self.saved.with_extension("new")
     }
 
     /// Whether the system proxy points to `addr` right now.
@@ -78,6 +122,21 @@ impl SystemProxy {
     pub fn is_supported() -> bool {
         os::read().is_ok()
     }
+}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn undo(saved: &Saved) -> Result<(), PlatformError> {
+    if os::uses(&os::read()?, saved.addr) {
+        os::apply(&saved.previous)?;
+    }
+    Ok(())
 }
 
 /// A process that outlives this one and restores the system proxy after it,
@@ -211,6 +270,43 @@ mod tests {
         let _guard = Guard::spawn(helper("guard", dir)).unwrap();
         println!("\nready");
         sleep(Duration::from_secs(60));
+    }
+
+    /// As after a power cut. An address that no proxy setting has, so that
+    /// nothing is changed.
+    #[test]
+    fn a_damaged_file_does_not_block_the_proxy() {
+        let addr = "127.0.0.1:1".parse().unwrap();
+        let before = os::read().unwrap();
+        for damaged in [&b""[..], &[0; 300], b"{\"addr\":"] {
+            let dir = tempfile::tempdir().unwrap();
+            let proxy = SystemProxy::new(dir.path());
+            let file = dir.path().join(SAVED_FILE);
+            fs::write(&file, damaged).unwrap();
+            // It cannot know where the proxy pointed.
+            assert!(matches!(proxy.restore(), Err(PlatformError::Saved(_))));
+            assert!(file.exists());
+            proxy.restore_from(addr).unwrap();
+            proxy.restore().unwrap();
+            let aside = dir.path().join("system-proxy.json.damaged");
+            assert_eq!(fs::read(aside).unwrap(), damaged);
+        }
+        assert_eq!(os::read().unwrap(), before);
+    }
+
+    #[test]
+    fn a_file_that_was_not_renamed_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = SystemProxy::new(dir.path());
+        let saved = Saved {
+            addr: "127.0.0.1:1".parse().unwrap(),
+            previous: os::read().unwrap(),
+        };
+        for text in [serde_json::to_vec(&saved).unwrap(), b"{".to_vec()] {
+            fs::write(proxy.unfinished(), text).unwrap();
+            proxy.restore().unwrap();
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        }
     }
 
     /// As when a terminal closes, or the program that it belongs to is updated.

@@ -43,6 +43,19 @@ pub(super) fn uses(settings: &Settings, addr: SocketAddr) -> bool {
         && settings.server.as_deref() == Some(addr.to_string().as_str())
 }
 
+/// These settings, but switched off if they lead to `addr`.
+pub(super) fn without(settings: &Settings, addr: SocketAddr) -> Settings {
+    if !uses(settings, addr) {
+        return settings.clone();
+    }
+    Settings {
+        flags: settings.flags & !PROXY_TYPE_PROXY | PROXY_TYPE_DIRECT,
+        server: None,
+        bypass: None,
+        auto_config: settings.auto_config.clone(),
+    }
+}
+
 pub(super) fn read() -> Result<Settings, PlatformError> {
     // Shows the state of the check boxes, which is what must be put back.
     query(INTERNET_PER_CONN_FLAGS_UI).or_else(|_| query(INTERNET_PER_CONN_FLAGS))
@@ -163,4 +176,26 @@ unsafe fn take_string(text: *mut u16) -> Option<String> {
         copy
     };
     (!copy.is_empty()).then_some(copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_proxy_is_switched_off() {
+        let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
+        let other = "127.0.0.1:8888".parse().unwrap();
+        let before = Settings {
+            flags: PROXY_TYPE_DIRECT,
+            server: None,
+            bypass: None,
+            auto_config: Some("http://wpad/wpad.dat".to_owned()),
+        };
+        let on = ours(&before, addr);
+        assert!(uses(&on, addr));
+        assert_eq!(without(&on, addr), before);
+        assert_eq!(without(&on, other), on);
+        assert_eq!(without(&before, addr), before);
+    }
 }

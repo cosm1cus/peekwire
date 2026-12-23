@@ -48,15 +48,33 @@ pub(super) fn ours(previous: &Settings, addr: SocketAddr) -> Settings {
 }
 
 pub(super) fn uses(settings: &Settings, addr: SocketAddr) -> bool {
-    let ours = ours(settings, addr);
-    let same = |a: &BTreeMap<_, _>, b: &BTreeMap<_, _>, keys: &[&str]| {
-        !a.is_empty() && keys.iter().all(|key| a.get(*key) == b.get(*key))
-    };
-    same(
-        &settings.gnome,
-        &ours.gnome,
-        &[" mode", ".http host", ".http port"],
-    ) || same(&settings.kde, &ours.kde, &["ProxyType", "httpProxy"])
+    uses_gnome(settings, addr) || uses_kde(settings, addr)
+}
+
+fn uses_gnome(settings: &Settings, addr: SocketAddr) -> bool {
+    let keys = [" mode", ".http host", ".http port"];
+    same(&settings.gnome, &ours(settings, addr).gnome, &keys)
+}
+
+fn uses_kde(settings: &Settings, addr: SocketAddr) -> bool {
+    let keys = ["ProxyType", "httpProxy"];
+    same(&settings.kde, &ours(settings, addr).kde, &keys)
+}
+
+fn same(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>, keys: &[&str]) -> bool {
+    !a.is_empty() && keys.iter().all(|key| a.get(*key) == b.get(*key))
+}
+
+/// These settings, but switched off where they lead to `addr`.
+pub(super) fn without(settings: &Settings, addr: SocketAddr) -> Settings {
+    let mut settings = settings.clone();
+    if uses_gnome(&settings, addr) {
+        settings.gnome.insert(" mode".into(), "'none'".into());
+    }
+    if uses_kde(&settings, addr) {
+        settings.kde.insert("ProxyType".into(), "0".into());
+    }
+    settings
 }
 
 pub(super) fn read() -> Result<Settings, PlatformError> {
@@ -148,4 +166,34 @@ fn kde_config(tool: &str, args: &[&str]) -> Result<String, PlatformError> {
     let mut all = vec!["--file", "kioslaverc", "--group", "Proxy Settings"];
     all.extend(args);
     run(tool, &all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_proxy_is_switched_off() {
+        let addr: SocketAddr = "127.0.0.1:9090".parse().unwrap();
+        let other = "127.0.0.1:8888".parse().unwrap();
+        let gnome = GNOME_KEYS.map(|(schema, key)| (format!("{schema} {key}"), String::new()));
+        let kde = KDE_KEYS.map(|key| (key.to_owned(), String::new()));
+        let before = Settings {
+            gnome: gnome.into(),
+            kde: kde.into(),
+        };
+        let on = ours(&before, addr);
+        assert!(uses(&on, addr) && !uses(&on, other));
+        assert_eq!(without(&on, other), on);
+        let off = without(&on, addr);
+        assert!(!uses(&off, addr));
+        assert_eq!(off.gnome[" mode"], "'none'");
+        assert_eq!(off.kde["ProxyType"], "0");
+        // One of the two may lead elsewhere.
+        let mixed = Settings {
+            kde: ours(&before, other).kde,
+            ..on
+        };
+        assert_eq!(without(&mixed, addr).kde, mixed.kde);
+    }
 }
