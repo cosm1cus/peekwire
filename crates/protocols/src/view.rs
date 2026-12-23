@@ -124,8 +124,7 @@ pub fn problem(
         let header = find(trailers, name).or_else(|| find(headers, name))?;
         std::str::from_utf8(&header.value).ok()
     };
-    grpc::problem(at_the_end)
-        .or_else(|| grpc::frames(body, format.framing, headers, usize::MAX, MAX_MESSAGE).problem())
+    grpc::problem(at_the_end).or_else(|| grpc::problem_at_end(body, format.framing, headers))
 }
 
 fn messages(

@@ -1,7 +1,7 @@
 //! The frames of gRPC, gRPC-Web and Connect.
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use peekwire_core::{DecodeError, Header, decode, find};
+use peekwire_core::{DecodeError, Decoded, Header, decode, find};
 use serde_json::Value;
 
 /// How Protobuf or JSON messages are put into a body.
@@ -64,6 +64,14 @@ pub struct Frames {
 const COMPRESSED: u8 = 0b0000_0001;
 const CONNECT_END: u8 = 0b0000_0010;
 const WEB_TRAILERS: u8 = 0b1000_0000;
+/// Nothing follows a frame with one of these.
+const END: u8 = CONNECT_END | WEB_TRAILERS;
+
+/// Of all messages of a body that had to be decompressed. A few bytes for each
+/// could otherwise fill the memory.
+const MAX_UNPACKED: usize = 32 * 1024 * 1024;
+/// Of the trailers, which are a few lines.
+const MAX_END: usize = 256 * 1024;
 
 /// Take a body apart. `max_messages` and `max_size` keep it short.
 pub fn frames(
@@ -92,52 +100,113 @@ pub fn frames(
             };
         }
     };
-    let encoding = ["grpc-encoding", "connect-content-encoding"]
-        .iter()
-        .find_map(|name| find(headers, name))
-        .map(|header| String::from_utf8_lossy(&header.value).into_owned())
-        .unwrap_or_default();
+    let encoding = encoding(headers);
     let mut frames = Frames::default();
+    let mut left = MAX_UNPACKED;
     while !rest.is_empty() {
-        let Some((head, after)) = rest.split_at_checked(5) else {
+        let Some((flags, data)) = next(&mut rest) else {
             frames.is_cut = true;
             break;
         };
-        let length = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
-        let Some((data, after)) = after.split_at_checked(length) else {
-            frames.is_cut = true;
-            break;
-        };
-        rest = after;
-        let flags = head[0];
-        if flags & (WEB_TRAILERS | CONNECT_END) == 0 && frames.messages.len() == max_messages {
-            frames.is_cut = true;
+        if flags & END != 0 {
+            frames.trailers = trailers(flags, data, &encoding);
+            frames.is_cut = !rest.is_empty();
             break;
         }
         let is_compressed = flags & COMPRESSED != 0;
+        if frames.messages.len() == max_messages || (is_compressed && left == 0) {
+            frames.is_cut = true;
+            break;
+        }
         let mut frame = Frame {
             size: data.len(),
             is_compressed,
             ..Frame::default()
         };
-        match is_compressed.then(|| decode(data, &encoding, max_size)) {
-            Some(Ok(unpacked)) if !encoding.is_empty() => frame.data = unpacked.data,
-            Some(Err(DecodeError::Damaged(part))) if !part.is_empty() => frame.data = part,
-            Some(_) => {
+        match is_compressed.then(|| unpack(data, &encoding, max_size.min(left))) {
+            Some(Some(unpacked)) => {
+                left = left.saturating_sub(unpacked.data.len());
+                frames.is_cut |= unpacked.truncated;
+                frame.data = unpacked.data;
+            }
+            Some(None) => {
                 frame.is_packed = true;
                 frame.data = data.to_vec();
             }
             None => frame.data = data.to_vec(),
         }
-        if flags & WEB_TRAILERS != 0 {
-            frames.trailers = web_trailers(&frame.data);
-        } else if flags & CONNECT_END != 0 {
-            frames.trailers = connect_end(&frame.data);
-        } else {
-            frames.messages.push(frame);
-        }
+        frames.messages.push(frame);
     }
     frames
+}
+
+/// What went wrong according to the end of a body. Passes over the messages, so
+/// that it is quick whatever they hold.
+pub fn problem_at_end(body: &[u8], framing: Framing, headers: &[Header]) -> Option<String> {
+    let decoded;
+    let mut rest = match framing {
+        Framing::Grpc => body,
+        Framing::WebText => {
+            decoded = base64(body);
+            &decoded
+        }
+        Framing::None => return None,
+    };
+    while let Some((flags, data)) = next(&mut rest) {
+        if flags & END != 0 {
+            let trailers = trailers(flags, data, &encoding(headers));
+            return Frames {
+                trailers,
+                ..Frames::default()
+            }
+            .problem();
+        }
+    }
+    None
+}
+
+/// The flags and the data of the next frame. `None` if it is not whole.
+fn next<'a>(rest: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
+    let (head, after) = rest.split_at_checked(5)?;
+    let length = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    let (data, after) = after.split_at_checked(length)?;
+    *rest = after;
+    Some((head[0], data))
+}
+
+fn encoding(headers: &[Header]) -> String {
+    ["grpc-encoding", "connect-content-encoding"]
+        .iter()
+        .find_map(|name| find(headers, name))
+        .map(|header| String::from_utf8_lossy(&header.value).into_owned())
+        .unwrap_or_default()
+}
+
+/// `None` if the compression is unknown or nothing can be read.
+fn unpack(data: &[u8], encoding: &str, limit: usize) -> Option<Decoded> {
+    if encoding.is_empty() {
+        return None;
+    }
+    match decode(data, encoding, limit) {
+        Ok(unpacked) => Some(unpacked),
+        Err(DecodeError::Damaged(data)) if !data.is_empty() => Some(Decoded {
+            data,
+            truncated: false,
+        }),
+        Err(_) => None,
+    }
+}
+
+fn trailers(flags: u8, data: &[u8], encoding: &str) -> Vec<(String, String)> {
+    let unpacked = (flags & COMPRESSED != 0)
+        .then(|| unpack(data, encoding, MAX_END))
+        .flatten();
+    let data = unpacked.as_ref().map_or(data, |unpacked| &unpacked.data);
+    if flags & WEB_TRAILERS != 0 {
+        web_trailers(data)
+    } else {
+        connect_end(data)
+    }
 }
 
 /// Each piece of a stream may have been encoded, and padded, on its own.
@@ -309,6 +378,32 @@ mod tests {
         assert!(all(&body[..2], Framing::Grpc, &headers).is_cut);
         let first = frames(&body, Framing::Grpc, &headers, 1, 1000);
         assert_eq!((first.messages.len(), first.is_cut), (1, true));
+    }
+
+    #[test]
+    fn small_messages_cannot_fill_the_memory() {
+        const MIB: usize = 1024 * 1024;
+        // 16 MiB of zeros through Brotli.
+        let packed = [
+            159, 255, 255, 255, 248, 39, 0, 226, 177, 64, 32, 247, 254, 31,
+        ];
+        let packed = frame(1, &packed);
+        let mut body = packed.repeat(8);
+        let headers = [Header::new("grpc-encoding", "br")];
+        let found = frames(&body, Framing::Grpc, &headers, 100, 16 * MIB);
+        let total: usize = found.messages.iter().map(|m| m.data.len()).sum();
+        assert_eq!((total, found.is_cut), (MAX_UNPACKED, true));
+        let whole = frames(&body[..packed.len()], Framing::Grpc, &headers, 1, 16 * MIB);
+        assert_eq!(
+            (whole.messages[0].data.len(), whole.is_cut),
+            (16 * MIB, false)
+        );
+
+        // The end is found without unpacking what comes before it.
+        body.extend(frame(128, b"grpc-status: 5\r\n"));
+        let problem = problem_at_end(&body, Framing::Grpc, &headers);
+        assert_eq!(problem.as_deref(), Some("NOT_FOUND"));
+        assert_eq!(problem_at_end(&packed, Framing::Grpc, &headers), None);
     }
 
     #[test]
