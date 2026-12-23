@@ -4,7 +4,7 @@
 
 use std::{
     fs::File,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::Arc,
     time::{Duration, Instant},
@@ -12,7 +12,7 @@ use std::{
 
 use peekwire_core::{Action, Answer, LocalBody, Matcher, Rule, RuleSet};
 use peekwire_engine::{CertAuthority, ProxyConfig, ProxyHandle, Recorder, start};
-use peekwire_platform::{Launcher, Shell, browsers};
+use peekwire_platform::{Browser, Launcher, Shell, browsers};
 use peekwire_store::Store;
 
 const ANSWER: &str = "came through PeekWire";
@@ -157,33 +157,19 @@ async fn browsers_accept_the_certificate() {
         if browser.id == "firefox" && !can_prepare_firefox() {
             continue;
         }
-        let mut command = browser.command(&around.launcher()).unwrap();
         let address = format!("https://{}.peekwire.test/", browser.id);
-        command.args(match browser.id {
-            "firefox" => vec!["--headless"],
-            _ => vec!["--headless=new", "--no-sandbox", "--disable-gpu"],
-        });
         let log = around.dir.path().join(browser.id);
         let started = Instant::now();
-        let mut child = command
-            .arg(&address)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(File::create(&log).unwrap())
-            .spawn()
-            .unwrap();
         let mut status = None;
-        for _ in 0..400 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let flows = around.store.changes(0, 10_000).flows;
-            let page = flows.into_iter().find(|flow| flow.url == address);
-            status = page.and_then(|flow| flow.status);
+        // The first time Edge runs on a new Linux computer, it sometimes goes
+        // through the proxy but leaves out the address.
+        for _ in 0..2 {
+            status = visit(&around, &browser, &address, &log).await;
             if status.is_some() {
                 break;
             }
+            println!("{} did not open the address", browser.name);
         }
-        let _ = child.kill();
-        let _ = child.wait();
         if status != Some(200) {
             let flows = around.store.changes(0, 10_000).flows;
             let seen: Vec<_> = flows.iter().map(|flow| (&flow.url, flow.status)).collect();
@@ -192,6 +178,35 @@ async fn browsers_accept_the_certificate() {
         }
         println!("{} works after {:?}", browser.name, started.elapsed());
     }
+}
+
+/// Opens `address` without a window. Returns the status of the answer.
+async fn visit(around: &Around, browser: &Browser, address: &str, log: &Path) -> Option<u16> {
+    let mut command = browser.command(&around.launcher()).unwrap();
+    command.args(match browser.id {
+        "firefox" => vec!["--headless"],
+        _ => vec!["--headless=new", "--no-sandbox", "--disable-gpu"],
+    });
+    let mut child = command
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(File::create(log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut status = None;
+    for _ in 0..300 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let flows = around.store.changes(0, 10_000).flows;
+        let page = flows.into_iter().find(|flow| flow.url == address);
+        status = page.and_then(|flow| flow.status);
+        if status.is_some() {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    status
 }
 
 /// Elsewhere it takes what the system trusts, which a test must not change.
