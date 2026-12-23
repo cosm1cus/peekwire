@@ -45,6 +45,8 @@
 
   const parse = JSON.parse;
   const stringify = JSON.stringify;
+  // Half an emoji, as is left by cutting a text, could not be read outside.
+  const whole = (_, value) => (typeof value === "string" ? value.toWellFormed() : value);
   const read = (message) => message && { ...message, headers: new Headers(message.headers) };
   const plain = (message) => {
     const headers = message.headers instanceof Headers ? message.headers : new Headers(message.headers);
@@ -69,6 +71,6 @@
     } catch (thrown) {
       error = thrown instanceof Error ? `${thrown}\n${thrown.stack ?? ""}` : show(thrown);
     }
-    return stringify({ message: error === null ? plain(args[0]) : null, answer, log, error });
+    return stringify({ message: error === null ? plain(args[0]) : null, answer, log, error }, whole);
   };
 })()

@@ -147,11 +147,13 @@ impl Script {
             if let Some(error) = output.error {
                 return Err(tidy(&error));
             }
+            // Before the message is changed, because a mistake must change nothing.
             let answer = output.answer.map(|answer| to_response(answer, &[]));
+            let answer = answer.transpose()?;
             if let Some(message) = output.message {
                 apply(message)?;
             }
-            outcome.answer = answer.transpose()?;
+            outcome.answer = answer;
             Ok(())
         });
         outcome.error = result.err();
@@ -342,13 +344,33 @@ mod tests {
                 "header",
             ),
             ("function onRequest(r) { return { status: 9 } }", "status"),
+            (
+                "function onRequest(r) { r.url = 'https://c.d/'; return { status: 99 } }",
+                "status",
+            ),
             ("function onRequest(r) { return 5 }", "return an object"),
         ] {
             let mut same = request();
             let error = Script::new(source).unwrap().on_request(&mut same).error;
             assert!(error.as_ref().unwrap().contains(expected), "{error:?}");
-            assert_eq!(same.headers, request().headers);
+            assert_eq!(same, request(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_character_cut_in_half_does_no_harm() {
+        let script = Script::new(
+            r#"function onRequest(request) {
+                console.log("x".repeat(1999) + "\u{1f600}");
+                request.body = "a\u{1f600}".slice(0, 2);
+            }"#,
+        )
+        .unwrap();
+        let mut changed = request();
+        let outcome = script.on_request(&mut changed);
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.log, ["x".repeat(1999) + "\u{fffd}"]);
+        assert_eq!(changed.body.as_deref(), Some("a\u{fffd}"));
     }
 
     #[test]
