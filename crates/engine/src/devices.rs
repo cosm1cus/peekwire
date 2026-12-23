@@ -9,6 +9,7 @@ use rama::{
     http::{Request, Response, StatusCode, service::web::response::IntoResponse},
     net::stream::SocketInfo,
 };
+use tokio::sync::watch;
 
 use crate::local::is_for_proxy;
 
@@ -40,6 +41,8 @@ pub struct Device {
 pub struct Devices {
     key: Mutex<String>,
     known: Mutex<Vec<Device>>,
+    /// Changes when a device was locked out.
+    forgotten: watch::Sender<()>,
 }
 
 impl Default for Devices {
@@ -53,6 +56,7 @@ impl Devices {
         Self {
             key: Mutex::new(new_key()),
             known: Mutex::default(),
+            forgotten: watch::Sender::default(),
         }
     }
 
@@ -80,6 +84,16 @@ impl Devices {
     pub fn forget(&self, address: IpAddr) {
         *self.key.lock().unwrap_or_else(PoisonError::into_inner) = new_key();
         self.lock().retain(|device| device.address != address);
+        self.forgotten.send_replace(());
+    }
+
+    /// Waits until a device that uses the proxy is locked out.
+    pub(crate) async fn locked_out(&self, peer: Peer) {
+        let mut forgotten = self.forgotten.subscribe();
+        while self.is_allowed(peer) {
+            // The sender lives as long as `self`.
+            let _ = forgotten.changed().await;
+        }
     }
 
     fn change(&self, address: IpAddr, change: impl FnOnce(&mut Device)) {
@@ -246,6 +260,10 @@ impl<S: Service<Request, Output = Response>> Service<Request> for Admit<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
     use super::*;
 
     fn peer(last: u8) -> Peer {
@@ -288,6 +306,21 @@ mod tests {
         devices.visited(peer(3), &old_key, "", false);
         assert!(!devices.admits(peer(3)), "the old link is of no use");
         assert!(devices.admits(peer(2)));
+    }
+
+    #[tokio::test]
+    async fn a_device_notices_that_it_is_locked_out() {
+        let devices = Devices::new();
+        devices.allow(peer(1).address);
+        devices.allow(peer(2).address);
+        let out = devices.locked_out(peer(1));
+        tokio::pin!(out);
+        let still = Duration::from_millis(50);
+        assert!(timeout(still, &mut out).await.is_err());
+        devices.forget(peer(2).address);
+        assert!(timeout(still, &mut out).await.is_err());
+        devices.forget(peer(1).address);
+        timeout(Duration::from_secs(5), out).await.unwrap();
     }
 
     #[test]

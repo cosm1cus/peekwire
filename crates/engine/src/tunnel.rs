@@ -4,6 +4,7 @@ use rama::{
     Service,
     error::BoxError,
     extensions::{Extension, Extensions, ExtensionsRef},
+    graceful::{Cause, enter_scope},
     http::{
         Request, Response, StatusCode,
         layer::upgrade::{UpgradeOutput, UpgradeResponse, Upgraded},
@@ -105,6 +106,8 @@ struct PassOn(TunnelReason);
 /// How long to wait for a server that rules may not even need.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
 
+const LOCKED_OUT: Cause = Cause::Reason("the device was locked out");
+
 /// Where a tunnel leads.
 pub(crate) enum Way {
     /// To its server. Nobody may look inside if there is a reason.
@@ -157,22 +160,33 @@ impl<S, O> OpenTunnel<S, O> {
         }
     }
 
-    /// Relay until one side ends.
+    /// Relay until one side ends, or the user locks the device out.
     pub(crate) async fn serve_way(&self, way: Way, ingress: Upgraded) -> Result<(), BoxError>
     where
         S: Service<BridgeIo<Upgraded, TcpStream>, Output = (), Error: Into<BoxError>>,
         O: Service<Upgraded, Output = (), Error: Into<BoxError>>,
     {
-        match way {
-            Way::Server(egress, pass_on) => {
-                if let Some(reason) = pass_on {
-                    ingress.extensions().insert(PassOn(reason));
+        let peer = Peer::from(ingress.extensions());
+        let scope = enter_scope(ingress.extensions())?;
+        let serve = async {
+            match way {
+                Way::Server(egress, pass_on) => {
+                    if let Some(reason) = pass_on {
+                        ingress.extensions().insert(PassOn(reason));
+                    }
+                    let bridge = Bridge::io(ingress, egress);
+                    self.tunnel.serve(bridge).await.map_err(Into::into)
                 }
-                let bridge = Bridge::io(ingress, egress);
-                self.tunnel.serve(bridge).await.map_err(Into::into)
+                Way::Alone => self.alone.serve(ingress).await.map_err(Into::into),
             }
-            Way::Alone => self.alone.serve(ingress).await.map_err(Into::into),
+        };
+        tokio::pin!(serve);
+        tokio::select! {
+            result = &mut serve => return result,
+            () = self.devices.locked_out(peer) => scope.abort(LOCKED_OUT),
         }
+        // Everything inside ends now, and records that it did.
+        serve.await
     }
 
     async fn pass_on(&self, extensions: &Extensions, host: &str) -> Option<TunnelReason> {
