@@ -424,7 +424,9 @@ impl Tools {
                 .filter(|other| **other != id)
                 .find_map(|other| {
                     store.read(*other, |other| {
-                        let is_success = !failed(other) && other.status.is_some();
+                        // A rule may have led to a host that the client may not see.
+                        let is_success =
+                            access.is_visible(other) && !failed(other) && other.status.is_some();
                         // The address was changed by hiding, so compare it hidden.
                         let mut place = Flow::clone_without_content(other);
                         place.url = secret::hide_url(&place.url);

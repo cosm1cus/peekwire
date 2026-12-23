@@ -513,6 +513,24 @@ async fn neither_other_hosts_nor_secrets_are_shown() {
 }
 
 #[tokio::test]
+async fn a_success_at_a_hidden_host_stays_hidden() {
+    let fixture = Fixture::new(&["open.example"]).await;
+    let internal = "https://closed.example/x";
+    fixture.exchange(1, internal, &[("x-internal", "1")], 200, "{}");
+    fixture.exchange(2, "https://open.example/x", &[], 500, "{}");
+    // As a rule does that sends it elsewhere.
+    fixture.store.record(Event::RequestChanged {
+        id: FlowId(2),
+        method: "GET".into(),
+        uri: internal.into(),
+        headers: Vec::new(),
+    });
+    let why = fixture.tool("explain_failure", json!({"id": 2})).await;
+    assert_eq!(why["last_success_id"], Value::Null, "{why}");
+    assert!(!why.to_string().contains("x-internal"), "{why}");
+}
+
+#[tokio::test]
 async fn waiting_ends_with_the_first_match() {
     let fixture = Fixture::new(&["*"]).await;
     fixture.exchange(1, "https://a.b/old", &[], 200, "{}");
