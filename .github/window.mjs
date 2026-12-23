@@ -471,12 +471,13 @@ try {
 
   if (flags.includes("--ci")) {
     await click("Phones", ".toolbar");
-    await run(`document.querySelector("dialog [role=switch]").click()`);
+    // Waits until the state is known: before that, the switch ignores clicks.
+    await click("Off", "dialog");
     const link = await until("the link for phones", () => text(".phone code"));
     const setup = await (await fetch(link)).text();
     check("the link for phones leads to PeekWire", setup.includes("PeekWire is running"), link);
     await picture("phones");
-    await run(`document.querySelector("dialog [role=switch]").click()`);
+    await click("On", "dialog");
     await until("the closed network", async () => (await text(".phone")) === "");
     await click("Close", "dialog");
   }
