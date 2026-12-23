@@ -206,9 +206,14 @@ impl Rules {
     }
 
     /// The address from a DNS rule.
-    pub(crate) fn address_of(&self, host: &str) -> Option<IpAddr> {
+    pub(crate) fn address_of(&self, host: &str, port: u16) -> Option<IpAddr> {
+        // A rule may be about a single port. What will be spoken there is not
+        // known yet.
+        let urls = ["https", "http"].map(|scheme| format!("{scheme}://{host}:{port}/"));
         self.active().iter().find_map(|rule| match rule.action() {
-            Action::Dns { address } if rule.compiled.may_match(host) => address.parse().ok(),
+            Action::Dns { address } if urls.iter().any(|url| rule.compiled.matches("", url)) => {
+                address.parse().ok()
+            }
             _ => None,
         })
     }

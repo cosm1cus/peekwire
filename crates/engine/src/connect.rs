@@ -194,7 +194,7 @@ impl Connector {
 
     fn resolver<Input: ConnectorTargetInputExt>(&self, input: &Input) -> TimedResolver {
         let target = target(input.connector_target().as_ref());
-        TimedResolver::new(self.rules.address_of(&target.host))
+        TimedResolver::new(self.rules.address_of(&target.host, target.port))
     }
 }
 
