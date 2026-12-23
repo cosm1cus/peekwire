@@ -2,6 +2,7 @@
 //!
 //! Everything here blocks, so call it away from the proxy's own tasks.
 
+mod at_login;
 mod ca_files;
 #[cfg(windows)]
 mod copies;

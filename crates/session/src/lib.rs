@@ -24,7 +24,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use peekwire_capture::{Capture, GUEST_PREFIX};
@@ -45,6 +45,9 @@ use crate::settings::{AiSettings, RejectedHost, ReverseSettings, Settings, Setti
 
 /// Starts this program as the guard described at [`Guard`].
 pub const GUARD_ARG: &str = "--restore-proxy-after-exit";
+/// The first argument of the application when it runs at the sign-in, only to
+/// call [`restore_after_login`]. The data folder follows.
+pub const LOGIN_ARG: &str = "--restore-proxy-after-login";
 
 /// Calls of AI clients that the window can show.
 const MAX_ACTIONS: usize = 500;
@@ -115,8 +118,7 @@ struct Inner {
 impl Session {
     pub fn open(dir: PathBuf) -> Result<Self, Box<dyn Error>> {
         let (settings, problem) = Settings::load(&dir);
-        // Where the proxy was the last time.
-        let last = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
+        let last = last_addr(&settings);
         // A crash without a guard, such as a power cut, leaves work to do here.
         // Failing must not keep the window closed: it offers to switch it off.
         if let Err(error) = SystemProxy::new(&dir).restore_from(last) {
@@ -553,8 +555,65 @@ impl Session {
             });
             inner.guard = Some(guard.map_err(|e| format!("cannot start the guard: {e}"))?);
         }
+        let at_login = inner.settings.restore_at_login;
         drop(inner);
-        self.system_proxy.enable(addr).map_err(|e| e.to_string())
+        self.system_proxy.enable(addr).map_err(|e| e.to_string())?;
+        if at_login {
+            self.restore_at_login()?;
+        }
+        Ok(())
+    }
+
+    /// Whether to put the system proxy back at the next sign-in after a power
+    /// cut. The entry for that is only there while the proxy is on.
+    pub fn set_restore_at_login(&self, on: bool) -> Result<(), String> {
+        self.check_saving()?;
+        if !on {
+            let forgotten = self.system_proxy.forget_login();
+            forgotten.map_err(|e| e.to_string())?;
+        } else if self.is_system_proxy() {
+            self.restore_at_login()?;
+        }
+        self.lock().settings.restore_at_login = on;
+        self.save()
+    }
+
+    fn restore_at_login(&self) -> Result<(), String> {
+        add_login(&self.system_proxy, &self.dir).map_err(|error| {
+            format!("the system proxy works, but would stay on after a power cut: {error}")
+        })
+    }
+}
+
+/// Where the proxy was the last time.
+fn last_addr(settings: &Settings) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port))
+}
+
+fn add_login(proxy: &SystemProxy, dir: &Path) -> std::io::Result<()> {
+    // It runs in another folder.
+    let dir = std::path::absolute(dir)?;
+    proxy.restore_at_login(&[LOGIN_ARG.as_ref(), dir.as_os_str()])
+}
+
+/// Put the system proxy back after a power cut. The settings of the system may
+/// not be ready at once.
+pub fn restore_after_login(dir: &Path) -> Result<(), Box<dyn Error>> {
+    const TRIES: usize = 10;
+    let proxy = SystemProxy::new(dir);
+    let last = last_addr(&Settings::read(dir).unwrap_or_default());
+    let mut tries = 1;
+    loop {
+        match proxy.restore_from(last) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < TRIES => tries += 1,
+            Err(error) => {
+                // Windows has forgotten it by now.
+                add_login(&proxy, dir)?;
+                return Err(error.into());
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -669,6 +728,19 @@ mod tests {
         assert_eq!(session.settings().certificates[0].id, 2);
         let old = fs::read_to_string(path("client-certs/1.pem")).unwrap();
         assert_eq!(old, "from settings that are gone");
+    }
+
+    #[test]
+    fn the_next_login_is_only_used_if_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::open(dir.path().to_owned()).unwrap();
+        assert!(!session.settings().restore_at_login);
+        // The system proxy is off, so this changes nothing in the system.
+        for on in [true, false] {
+            session.set_restore_at_login(on).unwrap();
+            assert_eq!(Settings::load(dir.path()).0.restore_at_login, on);
+        }
+        restore_after_login(dir.path()).unwrap();
     }
 
     #[tokio::test]

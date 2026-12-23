@@ -14,7 +14,7 @@ use std::{
 };
 
 use peekwire_capture::{HELPER_ARG, run_helper};
-use peekwire_session::{GUARD_ARG, Session};
+use peekwire_session::{GUARD_ARG, LOGIN_ARG, Session, restore_after_login};
 use tauri::{App, Manager, RunEvent, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -78,6 +78,13 @@ fn main() -> ExitCode {
         let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
         return run_helper(&args);
     }
+    if first.as_ref().is_some_and(|arg| arg == LOGIN_ARG) {
+        let restored = args.next().map(|dir| restore_after_login(dir.as_ref()));
+        return match restored {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        };
+    }
     if first.is_some_and(|arg| arg == GUARD_ARG) {
         let restored = args.next().map(PathBuf::from).map(|dir| {
             // Whatever goes wrong here is tried again at the next start.
@@ -127,6 +134,7 @@ fn main() -> ExitCode {
             commands::status,
             commands::certificate_trust,
             commands::set_system_proxy,
+            commands::set_restore_at_login,
             commands::install_certificate,
             commands::remove_certificate,
             commands::open_browser,

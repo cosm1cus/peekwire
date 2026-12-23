@@ -18,6 +18,7 @@ export function SettingsDialog({ backend, actions, status, trust, onClose }: Pro
   const [tab, setTab] = useState<keyof typeof TABS>("general");
   const [port, setPort] = useState(String(status.port));
   const [bypass, setBypass] = useState(status.bypass.join("\n"));
+  const [restore, setRestore] = useState(status.restoreAtLogin);
   const trusted = trust !== null && trust !== "untrusted";
 
   useEffect(() => dialog.current?.showModal(), []);
@@ -28,6 +29,7 @@ export function SettingsDialog({ backend, actions, status, trust, onClose }: Pro
   const save = () =>
     actions.run(async () => {
       onClose();
+      if (restore !== status.restoreAtLogin) await backend.setRestoreAtLogin(restore);
       if (hosts.join() !== status.bypass.join()) await backend.setBypass(hosts);
       if (Number(port) !== status.port || !status.address) await backend.setPort(Number(port));
     });
@@ -83,6 +85,24 @@ export function SettingsDialog({ backend, actions, status, trust, onClose }: Pro
           One per line. Use this for apps that accept only their own certificate. It applies to new
           connections.
         </p>
+        {status.systemProxySupported && (
+          <>
+            <h2>System proxy</h2>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={restore}
+                onChange={(event) => setRestore(event.target.checked)}
+              />
+              Put the old settings back after a power cut
+            </label>
+            <p className="hint">
+              Without this, programs have no internet after a power cut until you open PeekWire. While
+              the system proxy is on, PeekWire adds one command to those that run when you sign in. It
+              puts the settings back and removes itself.
+            </p>
+          </>
+        )}
         {status.rejected.length > 0 && (
           <>
             <h2>Apps that refuse the certificate</h2>

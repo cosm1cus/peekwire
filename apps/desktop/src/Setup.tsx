@@ -66,6 +66,22 @@ export function Setup({ backend, actions, status, trust, onPhones, programs, app
             Browsers and most apps then go through PeekWire. Your old settings return when you
             close it.
           </p>
+          {status.systemProxySupported && (
+            <p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={status.restoreAtLogin}
+                  disabled={actions.busy}
+                  onChange={(event) => {
+                    const on = event.target.checked;
+                    void actions.run(() => backend.setRestoreAtLogin(on));
+                  }}
+                />
+                Also bring them back after a power cut, when you sign in again
+              </label>
+            </p>
+          )}
           <button
             className="primary"
             disabled={actions.busy || !status.address || !status.systemProxySupported}
