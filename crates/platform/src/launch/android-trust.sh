@@ -1,5 +1,5 @@
 # Runs inside Android as root. Lets apps accept the certificate as if it came
-# with the system. Nothing on the disk changes: after a restart it is gone.
+# with the system. The disk of the system stays as it is: a cold boot undoes it.
 # $1: the certificate, $2: the file name it needs, $3: the hash of its key.
 set -e
 APEX=/apex/com.android.conscrypt/cacerts
