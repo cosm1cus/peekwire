@@ -10,14 +10,13 @@ use peekwire_engine::{
 use peekwire_mcp::Approval;
 use peekwire_platform::LanAddress;
 use peekwire_protocols::Schemas;
+use peekwire_session::{
+    Session,
+    settings::{CertificateSettings, ReverseSettings, UpstreamSettings},
+};
 use peekwire_store::{Body, BodyState, Draft, Flow, Message, Phases, Summary};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    session::Session,
-    settings::{CertificateSettings, ReverseSettings, UpstreamSettings},
-};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

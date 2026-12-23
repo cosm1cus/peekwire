@@ -1,4 +1,10 @@
+//! PeekWire without a window: the proxy, what it recorded, its rules, its
+//! settings, and the server for AI clients. The window and the command line are
+//! both built on this.
+
 mod network;
+pub mod settings;
+pub mod traffic;
 
 use std::{
     collections::VecDeque,
@@ -30,10 +36,10 @@ use peekwire_platform::{
 use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{ClientInfo, Store};
 
-use crate::{
-    GUARD_ARG,
-    settings::{AiSettings, RejectedHost, Settings},
-};
+use crate::settings::{AiSettings, RejectedHost, Settings};
+
+/// Starts this program as the guard described at [`Guard`].
+pub const GUARD_ARG: &str = "--restore-proxy-after-exit";
 
 /// Calls of AI clients that the window can show.
 const MAX_ACTIONS: usize = 500;

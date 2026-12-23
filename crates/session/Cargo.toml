@@ -1,0 +1,24 @@
+[package]
+name = "peekwire-session"
+description = "PeekWire without a window: proxy, recorded traffic, rules, settings and AI access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+peekwire-engine = { path = "../engine" }
+peekwire-mcp = { path = "../mcp" }
+peekwire-platform = { path = "../platform" }
+peekwire-protocols = { path = "../protocols" }
+peekwire-store = { path = "../store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

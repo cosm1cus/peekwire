@@ -3,8 +3,6 @@
 mod commands;
 mod dto;
 mod files;
-mod session;
-mod settings;
 
 use std::{
     env,
@@ -15,12 +13,9 @@ use std::{
     time::Duration,
 };
 
+use peekwire_session::{GUARD_ARG, Session};
 use tauri::{App, Manager, RunEvent, WebviewWindowBuilder};
 
-use crate::session::Session;
-
-/// Starts this program as the guard described at [`peekwire_platform::Guard`].
-const GUARD_ARG: &str = "--restore-proxy-after-exit";
 /// Replaces the usual data folder, for tests and for running a second copy.
 const DATA_DIR_VAR: &str = "PEEKWIRE_DATA_DIR";
 

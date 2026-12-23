@@ -5,6 +5,11 @@ use peekwire_engine::{Decision, Direction, OutgoingRequest, Paused, Reverse};
 use peekwire_mcp::Action;
 use peekwire_platform::{SystemProxy, Trust, install_trust, remove_trust};
 use peekwire_protocols::{Part, View, look, protobuf::Detail};
+use peekwire_session::{
+    Session,
+    settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
+    traffic::{Opened, Saving},
+};
 use peekwire_store::{Changes, ContentNote, Shell, curl};
 use serde::Serialize;
 use tauri::{
@@ -18,9 +23,7 @@ use crate::{
         ConnectionsDto, DraftDto, Edits, FlowDetail, MessageDto, PausedMessage, PhoneAddress,
         PhonesDto, RulesDto, SendDto, WaitingDto,
     },
-    files::{self, Opened, Saving},
-    session::Session,
-    settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
+    files,
 };
 
 type App<'a> = State<'a, Arc<Session>>;

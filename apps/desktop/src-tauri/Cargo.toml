@@ -20,6 +20,7 @@ peekwire-engine = { path = "../../../crates/engine" }
 peekwire-mcp = { path = "../../../crates/mcp" }
 peekwire-platform = { path = "../../../crates/platform" }
 peekwire-protocols = { path = "../../../crates/protocols" }
+peekwire-session = { path = "../../../crates/session" }
 peekwire-store = { path = "../../../crates/store" }
 qrcodegen = "1"
 serde = { version = "1", features = ["derive"] }

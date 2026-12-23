@@ -3620,6 +3620,7 @@ dependencies = [
  "peekwire-mcp",
  "peekwire-platform",
  "peekwire-protocols",
+ "peekwire-session",
  "peekwire-store",
  "qrcodegen",
  "serde",
@@ -3727,6 +3728,21 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "peekwire-session"
+version = "0.3.0"
+dependencies = [
+ "peekwire-engine",
+ "peekwire-mcp",
+ "peekwire-platform",
+ "peekwire-protocols",
+ "peekwire-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
