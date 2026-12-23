@@ -158,12 +158,8 @@ impl TestProxy {
     /// Speak TLS with whoever is at the other end, who must show a certificate
     /// for `name` from the proxy.
     pub async fn tls_over(&self, socket: TcpStream, name: &str) -> client::TlsStream<TcpStream> {
-        let name = ServerName::try_from(name.to_owned()).unwrap();
-        let config = client_config(self.own_root(), &["http/1.1"]);
-        TlsConnector::from(Arc::new(config))
-            .connect(name, socket)
-            .await
-            .unwrap()
+        let tls = tls_trusting(self.own_root(), socket, name).await;
+        tls.unwrap()
     }
 
     pub async fn try_tls(
@@ -209,6 +205,20 @@ impl TestProxy {
         .await
         .unwrap_or_else(|_| panic!("no matching event in {:#?}", self.events()))
     }
+}
+
+/// Speak TLS with whoever is at the other end, who must show a certificate for
+/// `name` from one of `roots`.
+pub async fn tls_trusting(
+    roots: RootCertStore,
+    socket: TcpStream,
+    name: &str,
+) -> std::io::Result<client::TlsStream<TcpStream>> {
+    let name = ServerName::try_from(name.to_owned()).unwrap();
+    let config = client_config(roots, &["http/1.1"]);
+    TlsConnector::from(Arc::new(config))
+        .connect(name, socket)
+        .await
 }
 
 fn client_config(roots: RootCertStore, alpn: &[&str]) -> ClientConfig {

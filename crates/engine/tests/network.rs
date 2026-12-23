@@ -12,12 +12,14 @@ use hyper::{HeaderMap, Request, Response, body::Frame, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use peekwire_core::RuleSet;
 use peekwire_engine::{
-    ClientCertificate, ClientIdentity, Direction, Event, Reverse, ServerUse, UpstreamKind,
-    UpstreamProxy,
+    ClientCertificate, ClientIdentity, Direction, Event, Reverse, ServerUse, TunnelReason,
+    UpstreamKind, UpstreamProxy,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use serde_json::json;
-use support::{HOST, REMOTE, TestProxy, read_head, tls_origin, tls_origin_asking_for};
+use support::{
+    HOST, REMOTE, TestProxy, read_head, tls_origin, tls_origin_asking_for, tls_trusting,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
@@ -664,4 +666,28 @@ async fn the_page_for_devices_works_inside_the_proxy() {
     assert!(page(body).contains("Everything works"));
     let requests = |event: &Event| matches!(event, Event::Request { .. });
     assert!(!proxy.events().iter().any(requests), "nobody's traffic");
+}
+
+/// Applications that look names up themselves tell them only in TLS.
+#[tokio::test]
+async fn hosts_are_passed_on_by_the_name_in_tls() {
+    let (origin, root) = hello_origin().await;
+    let proxy = TestProxy::start(vec![root.clone()]).await;
+    proxy.bypass.set([REMOTE.to_owned()]);
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(root).unwrap();
+    // It accepts only the certificate of the server.
+    let socket = proxy.tunnel_to("127.0.0.1", origin.port()).await;
+    let mut tls = tls_trusting(roots, socket, REMOTE).await.unwrap();
+    assert!(get(&mut tls, REMOTE).await.ends_with("hi"));
+    let reason = proxy.wait_for(|event| match event {
+        Event::TunnelOpened { reason, .. } => Some(*reason),
+        _ => None,
+    });
+    assert_eq!(reason.await, TunnelReason::Bypassed);
+
+    // Other names at the same address are still looked into.
+    let socket = proxy.tunnel_to("127.0.0.1", origin.port()).await;
+    let mut tls = proxy.tls_over(socket, HOST).await;
+    assert!(get(&mut tls, HOST).await.ends_with("hi"));
 }

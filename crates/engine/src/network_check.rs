@@ -1,8 +1,11 @@
+//! Tunnels that are passed on because of what the application says at the start
+//! of TLS.
+//!
 //! Android asks a server of Google whether a network leads to the internet. It
 //! accepts only the original certificate, even if ours is installed. Without a
 //! good answer it uses mobile data, and nothing reaches the proxy any more.
 
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use rama::{
     Service,
@@ -18,6 +21,9 @@ use rama::{
 use crate::{
     connect::target,
     devices::{Devices, Peer},
+    event::TunnelReason,
+    hosts::HostList,
+    send::Own,
     tunnel::Forward,
 };
 
@@ -40,10 +46,13 @@ fn offers_http2(hello: &ClientHello) -> bool {
     offered.any(|protocol| protocol.as_bytes() == b"h2")
 }
 
-/// Passes these checks of other devices on, and everything else to `inner`.
+/// Passes on these checks of other devices, and hosts that the user does not
+/// want to be decrypted, if the application connected to an IP address and only
+/// now tells their name. Everything else goes to `inner`.
 #[derive(Clone)]
 pub(crate) struct PassChecks<S> {
     pub(crate) devices: Arc<Devices>,
+    pub(crate) bypass: Arc<HostList>,
     pub(crate) forward: Forward,
     pub(crate) inner: S,
 }
@@ -64,15 +73,27 @@ where
         let extensions = bridge.ingress.extensions();
         let is_device = self.devices.trusts(Peer::from(extensions)).is_some();
         let host = target(extensions.get_ref()).host;
-        if !is_device || !is_check(&host, false) {
+        let may_be_check = is_device && is_check(&host, false);
+        // Our own requests accept our certificate everywhere.
+        let may_be_bypassed = extensions.get_ref::<Own>().is_none()
+            && host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok();
+        if !may_be_check && !may_be_bypassed {
             return self.inner.serve(bridge).await.map_err(Into::into);
         }
         let (bridge, hello) = peek_client_hello_from_input(bridge).await?;
-        if is_check(&host, hello.as_ref().is_some_and(offers_http2)) {
-            self.forward.serve(bridge).await.map_err(Into::into)
+        let name = hello.as_ref().and_then(ClientHello::ext_server_domain);
+        let reason = if may_be_check && is_check(&host, hello.as_ref().is_some_and(offers_http2)) {
+            TunnelReason::NetworkCheck
+        } else if may_be_bypassed && name.is_some_and(|name| self.bypass.contains(name.as_str())) {
+            TunnelReason::Bypassed
         } else {
-            self.inner.serve(bridge).await.map_err(Into::into)
-        }
+            return self.inner.serve(bridge).await.map_err(Into::into);
+        };
+        let forward = Forward {
+            reason,
+            ..self.forward.clone()
+        };
+        forward.serve(bridge).await.map_err(Into::into)
     }
 }
 

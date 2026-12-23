@@ -244,7 +244,7 @@ pub async fn start(
     };
     let connect = OpenTunnel {
         connector,
-        bypass: config.bypass,
+        bypass: config.bypass.clone(),
         rejections: config.rejections.clone(),
         devices: config.devices.clone(),
         alone: Arc::new(
@@ -256,6 +256,7 @@ pub async fn start(
                 forward: forward(TunnelReason::Bypassed),
                 inner: TlsPeekRouter::new(PassChecks {
                     devices: config.devices.clone(),
+                    bypass: config.bypass.clone(),
                     forward: forward(TunnelReason::NetworkCheck),
                     inner: tls.clone(),
                 })
