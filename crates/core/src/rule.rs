@@ -499,6 +499,30 @@ mod tests {
                 "https://a.b/one?q",
                 "http://c/two?z",
             ),
+            (
+                "a.b/search?q=*",
+                "http://c/mock",
+                "https://a.b/search?q=shoes",
+                "http://c/mock?q=shoes",
+            ),
+            (
+                "a.b/search?from=/*",
+                "http://c/mock",
+                "https://a.b/search?from=/x",
+                "http://c/mock?from=/x",
+            ),
+            (
+                "a.b/v1/*?q=*",
+                "http://c/v2",
+                "https://a.b/v1/x?q=1",
+                "http://c/v2/x?q=1",
+            ),
+            (
+                "a.b/шлях/*",
+                "http://c/v2",
+                "https://a.b/шлях/я",
+                "http://c/v2/%D1%8F",
+            ),
         ] {
             let compiled = rule(url, false, Action::MapRemote { to: to.into() }).unwrap();
             assert!(compiled.matches("get", from) && !compiled.matches("POST", from));
@@ -519,6 +543,11 @@ mod tests {
             headers: Vec::new(),
             body: LocalBody::Text(String::new()),
         };
+        let search = rule("a.b/s?q=*", false, Action::MapLocal(answer.clone())).unwrap();
+        assert_eq!(
+            search.file_in(Path::new("dir"), "https://a.b/s?q=x"),
+            Some(Path::new("dir").join("index.html"))
+        );
         let compiled = rule("a.b/s/*", false, Action::MapLocal(answer)).unwrap();
         let file = |url: &str| {
             let path = compiled.file_in(Path::new("dir"), url)?;
@@ -529,6 +558,7 @@ mod tests {
             "dir/x y/z.js"
         );
         assert_eq!(file("https://a.b/s/").unwrap(), "dir/index.html");
+        assert_eq!(file("https://a.b/s/я.js").unwrap(), "dir/я.js");
         for bad in ["../x", "a/%2e%2e/%2e%2e/x", "..%5Cx", "C:/x", "%00", "%zz"] {
             assert_eq!(file(&format!("https://a.b/s/{bad}")), None, "{bad}");
         }

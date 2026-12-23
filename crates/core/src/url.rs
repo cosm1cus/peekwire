@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// The parts of an `http://` or `https://` address that a request needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url<'a> {
@@ -6,7 +8,8 @@ pub struct Url<'a> {
     pub authority: &'a str,
     pub host: &'a str,
     pub port: u16,
-    /// With the query. Starts with a slash.
+    /// With the query. Starts with a slash. Characters beyond ASCII are percent
+    /// encoded, because some programs send them as they are and others do not.
     pub path: String,
 }
 
@@ -25,17 +28,22 @@ impl<'a> Url<'a> {
             Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
             _ => (authority, if secure { 443 } else { 80 }),
         };
-        let unusual = |c: char| c.is_whitespace() || c.is_control() || !c.is_ascii();
-        if host.is_empty() || url.contains(unusual) || authority.contains('@') {
+        let unusual = |c: char| c.is_ascii_whitespace() || c.is_ascii_control();
+        if host.is_empty()
+            || url.contains(unusual)
+            || !authority.is_ascii()
+            || authority.contains('@')
+        {
             return None;
         }
+        let path = encode_non_ascii(path);
         Some(Self {
             secure,
             authority,
             host,
             port,
             path: if path.starts_with('/') {
-                path.to_owned()
+                path.into_owned()
             } else {
                 format!("/{path}")
             },
@@ -63,6 +71,22 @@ impl<'a> Url<'a> {
     }
 }
 
+/// Percent-encode everything beyond ASCII, as browsers do.
+pub(crate) fn encode_non_ascii(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        if byte.is_ascii() {
+            out.push(byte.into());
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,8 +106,13 @@ mod tests {
             parse("https://[::1]:8443/p?q=a:b"),
             expect(true, "[::1]", 8443, "/p?q=a:b")
         );
+        assert_eq!(
+            parse("https://a.b/я/%D1%8F?q=\u{a0}"),
+            expect(true, "a.b", 443, "/%D1%8F/%D1%8F?q=%C2%A0")
+        );
         for bad in [
             "a.b/c",
+            "https://я.b/",
             "ftp://a",
             "https://",
             "https://a:x/",

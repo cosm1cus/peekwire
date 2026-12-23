@@ -1,6 +1,6 @@
 use regex::Regex;
 
-use crate::url::Url;
+use crate::url::{Url, encode_non_ascii};
 
 /// Match `text` against a pattern in which `*` stands for any characters.
 /// Returns what the first `*` and everything after it stood for, so that a
@@ -69,10 +69,10 @@ impl Pattern {
             secure,
             host: host.to_ascii_lowercase(),
             port,
-            path: match path {
-                "" => None,
+            path: match encode_non_ascii(path) {
+                path if path.is_empty() => None,
                 path if path.starts_with('?') => Some(format!("/{path}")),
-                path => Some(path.to_owned()),
+                path => Some(path.into_owned()),
             },
         })
     }
@@ -142,6 +142,9 @@ impl Pattern {
             None => Some(plain.to_owned()),
             Some(path) if path.contains('?') => {
                 let rest = wildcard(path, &url.path)?;
+                let is_in_path = path.find('*') < path.find('?');
+                // What a `*` in the query stands for is not a part of the path.
+                let rest = if is_in_path { rest } else { "" };
                 Some(rest.split('?').next().unwrap_or_default().to_owned())
             }
             Some(path) => wildcard(path, plain).map(str::to_owned),
@@ -155,7 +158,8 @@ impl Pattern {
         let Self::Parts { path, .. } = self else {
             return None;
         };
-        let before = path.as_deref().and_then(|path| path.split_once('*'));
+        let path = path.as_deref().and_then(|path| path.split('?').next());
+        let before = path.and_then(|path| path.split_once('*'));
         let at_slash = before.is_some_and(|(before, _)| before.ends_with('/'));
         Some(if at_slash { format!("/{rest}") } else { rest })
     }
@@ -222,6 +226,11 @@ mod tests {
             ("example.com?b=1", "https://example.com/?b=1", true),
             ("*/users/*", "https://a.b/users/1", true),
             ("[::1]:80/x", "http://[::1]/x", true),
+            ("a.b", "https://a.b/шлях", true),
+            ("a.b/шлях", "https://a.b/шлях", true),
+            ("a.b/шлях", "https://a.b/%D1%88%D0%BB%D1%8F%D1%85", true),
+            ("a.b/%D1%88*", "https://a.b/шлях?q=ї", true),
+            ("a.b/шлях", "https://a.b/шлюз", false),
         ] {
             let parsed = Pattern::parse(pattern).unwrap();
             assert_eq!(parsed.matches(url), expected, "{pattern} {url}");
