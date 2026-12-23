@@ -1,6 +1,7 @@
-//! Starting browsers and terminals whose traffic goes through PeekWire, while
+//! Starting browsers, terminals and Android whose traffic goes through PeekWire, while
 //! the rest of the computer stays as it is.
 
+mod android;
 mod browser;
 mod environment;
 mod terminal;
@@ -13,6 +14,7 @@ use std::{
     thread,
 };
 
+pub use android::{Android, AndroidDevice};
 pub use browser::{Browser, browsers};
 pub use terminal::Shell;
 

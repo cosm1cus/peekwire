@@ -359,6 +359,19 @@ export interface Browser {
   name: string;
 }
 
+export interface AndroidDevice {
+  name: string;
+  running: boolean;
+  /** Its apps go through PeekWire. */
+  connected: boolean;
+}
+
+export interface Android {
+  /** `null` if there is no Android SDK. */
+  sdk: string | null;
+  devices: AndroidDevice[];
+}
+
 export type Shell = "powerShell" | "posix";
 
 export type Trust = "trusted" | "notInBrowsers" | "untrusted";
@@ -389,6 +402,12 @@ export interface Backend {
   openTerminal(): Promise<void>;
   /** Copy a line that does the same for an open terminal. */
   copyTerminalLine(shell: Shell): Promise<void>;
+  android(): Promise<Android>;
+  chooseAndroidSdk(): Promise<void>;
+  /** Start and connect a device. May take minutes. */
+  openAndroid(name: string): Promise<void>;
+  /** `false` if the user chose no app. */
+  installOnAndroid(name: string): Promise<boolean>;
   installCertificate(): Promise<void>;
   removeCertificate(): Promise<void>;
   setBypass(hosts: string[]): Promise<void>;
@@ -457,6 +476,10 @@ const tauri: Backend = {
   openBrowser: (id) => invoke("open_browser", { id }),
   openTerminal: () => invoke("open_terminal"),
   copyTerminalLine: (shell) => invoke("copy_terminal_line", { shell }),
+  android: () => invoke("android"),
+  chooseAndroidSdk: () => invoke("choose_android_sdk"),
+  openAndroid: (name) => invoke("open_android", { name }),
+  installOnAndroid: (name) => invoke("install_on_android", { name }),
   installCertificate: () => invoke("install_certificate"),
   removeCertificate: () => invoke("remove_certificate"),
   setBypass: (hosts) => invoke("set_bypass", { hosts }),

@@ -56,6 +56,22 @@ without settings. For a terminal that is already open, copy the line from the sa
 PowerShell's own web commands only accept a certificate that the system trusts. The Python that comes
 with macOS ignores the setting for certificates: use another one, such as from Homebrew.
 
+## Android emulator
+
+On a phone, most Android apps do not accept a certificate that the user installed. In an emulator
+they do: PeekWire adds its own to those of the system, so you also see the traffic of apps made by
+others.
+
+1. Install [Android Studio](https://developer.android.com/studio), which brings the Android SDK.
+2. Make a device under **Device Manager**, from an image named **Google APIs**. Those named Google
+   Play keep their certificates to themselves.
+3. In PeekWire, choose **Start, Android emulator** and press **Start** beside the device.
+
+Then **Install an app** takes its `.apk` file, or all of them if it has several. Nothing on the
+device is changed for good: the certificate is gone after a restart, and the proxy is turned off
+when PeekWire is closed. Apps that accept only their own certificate, such as those of many banks,
+do not work, and apps that ignore the proxy are not seen.
+
 ## Phones
 
 Open **Phones**, turn it on and scan the code with the phone. The page that opens lets the phone in

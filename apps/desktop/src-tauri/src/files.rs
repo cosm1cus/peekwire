@@ -67,6 +67,15 @@ pub fn choose_schemas(window: &WebviewWindow, folder: bool) -> Result<Vec<PathBu
         .collect()
 }
 
+/// Ask for the file of an Android app, or for all of them if it has several.
+pub fn choose_android_app(window: &WebviewWindow) -> Result<Vec<PathBuf>, String> {
+    let dialog = window.dialog().file().set_parent(window);
+    let chosen = dialog.add_filter("Android app", &["apk"]);
+    let chosen = chosen.blocking_pick_files().unwrap_or_default();
+    let paths = chosen.into_iter().map(|path| path.into_path());
+    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 /// Ask for a file or a folder. Returns its path.
 pub fn choose(window: &WebviewWindow, folder: bool) -> Result<Option<String>, String> {
     let dialog = window.dialog().file().set_parent(window);

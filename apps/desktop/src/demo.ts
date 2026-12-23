@@ -3,7 +3,7 @@
 // `?empty` starts as on the first day.
 
 import type {
-  Approval, Backend, BodyInfo, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
+  Android, Approval, Backend, BodyInfo, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
 } from "./api";
 import { newAction, newRule } from "./rules";
 
@@ -184,6 +184,14 @@ export function demo(params: URLSearchParams): Backend {
   const find = (id: number) => flows.find((flow) => flow.id === id);
   const info = (bytes: number): BodyInfo =>
     ({ size: bytes, kept: bytes, partial: false, state: "complete", evicted: false });
+  const android: Android = {
+    sdk: params.has("no-sdk") ? null : "C:\\Android\\Sdk",
+    devices: empty ? [] : [
+      { name: "Pixel_9", running: true, connected: false },
+      { name: "Tablet", running: false, connected: false },
+    ],
+  };
+
   const after = async (change: () => void, ms = 0) => {
     await new Promise((resolve) => setTimeout(resolve, ms));
     change();
@@ -267,6 +275,13 @@ export function demo(params: URLSearchParams): Backend {
     openBrowser: () => after(() => {}, 300),
     openTerminal: () => after(() => {}, 300),
     copyTerminalLine: () => navigator.clipboard.writeText(". '/peekwire.sh'"),
+    android: async () => structuredClone(android),
+    chooseAndroidSdk: () => after(() => { android.sdk = "D:\\Android\\Sdk"; }),
+    openAndroid: (name) => after(() => {
+      const device = android.devices.find((one) => one.name === name)!;
+      device.running = device.connected = true;
+    }, 2500),
+    installOnAndroid: () => after(() => {}, 1000).then(() => true),
     installCertificate: () => after(() => { trust = "trusted"; }, 600),
     removeCertificate: () => after(() => { trust = "untrusted"; }, 300),
     setBypass: (hosts) => after(() => { status.bypass = hosts; }),

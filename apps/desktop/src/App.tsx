@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AiDialog } from "./AiDialog";
 import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Summary, Trust, Waiting } from "./api";
+import { AndroidDialog } from "./AndroidDialog";
 import { ApprovalDialog } from "./ApprovalDialog";
 import { previousLike } from "./compare";
 import { CompareDialog } from "./CompareDialog";
@@ -28,7 +29,7 @@ export interface Actions {
 }
 
 type Open =
-  | { dialog: "settings" | "ai" | "save" | "phones" }
+  | { dialog: "settings" | "ai" | "save" | "phones" | "android" }
   | { dialog: "compose"; from: number | null }
   | { dialog: "rules"; edit: Rule | null }
   | { dialog: "paused"; first: number }
@@ -180,6 +181,7 @@ export function App({ backend }: { backend: Backend }) {
       () => void run(() => backend.openBrowser(id)),
     ]),
     ["Terminal", () => void run(() => backend.openTerminal())],
+    ["Android emulator…", () => setOpen({ dialog: "android" })],
     ...(status?.shells ?? []).map((shell): Item => [
       `Copy a line for ${shell === "powerShell" ? "PowerShell" : "bash or zsh"}`,
       () =>
@@ -345,6 +347,9 @@ export function App({ backend }: { backend: Backend }) {
       )}
       {open?.dialog === "phones" && (
         <PhonesDialog backend={backend} actions={actions} onClose={close} />
+      )}
+      {open?.dialog === "android" && (
+        <AndroidDialog backend={backend} onClose={close} />
       )}
       {open?.dialog === "ai" && status && (
         <AiDialog

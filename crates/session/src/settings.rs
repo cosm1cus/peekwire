@@ -29,6 +29,8 @@ pub struct Settings {
     pub certificates: Vec<CertificateSettings>,
     /// `.proto` files and folders of them.
     pub schemas: Vec<PathBuf>,
+    /// Where the Android SDK is, if not in one of the usual places.
+    pub android_sdk: Option<PathBuf>,
 }
 
 /// Another proxy to go through. Its password is kept in a file of its own.
@@ -136,6 +138,7 @@ impl Default for Settings {
             reverse: Vec::new(),
             certificates: Vec::new(),
             schemas: Vec::new(),
+            android_sdk: None,
         }
     }
 }
@@ -201,6 +204,7 @@ mod tests {
                 hosts: "*".into(),
             }],
             schemas: vec!["protos".into()],
+            android_sdk: Some("sdk".into()),
             ..Settings::default()
         };
         settings.save(dir.path()).unwrap();

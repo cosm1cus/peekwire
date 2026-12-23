@@ -102,6 +102,10 @@ fn main() -> ExitCode {
             commands::open_browser,
             commands::open_terminal,
             commands::copy_terminal_line,
+            commands::android,
+            commands::choose_android_sdk,
+            commands::open_android,
+            commands::install_on_android,
             commands::set_bypass,
             commands::set_port,
             commands::connections,
@@ -144,7 +148,9 @@ fn main() -> ExitCode {
         Ok(app) => {
             app.run(|app, event| {
                 if let RunEvent::Exit = event {
-                    let _ = app.state::<Arc<Session>>().set_system_proxy(false);
+                    let session = app.state::<Arc<Session>>();
+                    let _ = session.set_system_proxy(false);
+                    session.disconnect_android();
                 }
             });
             ExitCode::SUCCESS

@@ -1,0 +1,363 @@
+//! Android emulators. Apps on a phone do not accept a certificate that the user
+//! installed, but an emulator lets us add ours to those of the system.
+
+use std::{
+    env,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use serde::Serialize;
+
+use super::{Launcher, leave_app_image, refused};
+use crate::PlatformError;
+
+/// Android finds a certificate by a hash of its subject, which is the same for
+/// everyone's PeekWire.
+const CERT_FILE: &str = "d633cd87.0";
+const SCRIPT: &str = include_str!("android-trust.sh");
+/// How an emulator reaches this computer.
+const HOST: &str = "10.0.2.2";
+const TEMP: &str = "/data/local/tmp";
+
+const QUICK: Duration = Duration::from_secs(20);
+/// The first start of a new device takes minutes.
+const BOOT: Duration = Duration::from_secs(300);
+const INSTALL: Duration = Duration::from_secs(300);
+const PAUSE: Duration = Duration::from_millis(500);
+
+/// The Android SDK on this computer.
+pub struct Android {
+    sdk: PathBuf,
+}
+
+/// A device that was made for the emulator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AndroidDevice {
+    pub name: String,
+    /// Set while it runs.
+    pub serial: Option<String>,
+}
+
+impl Android {
+    /// Look in `chosen`, or else in the usual places.
+    pub fn find(chosen: Option<&Path>) -> Option<Self> {
+        let named = |name| env::var_os(name).map(PathBuf::from);
+        let home = env::home_dir().unwrap_or_default();
+        let usual = if cfg!(windows) {
+            named("LOCALAPPDATA").map(|dir| dir.join(r"Android\Sdk"))
+        } else if cfg!(target_os = "macos") {
+            Some(home.join("Library/Android/sdk"))
+        } else {
+            Some(home.join("Android/Sdk"))
+        };
+        let places = [
+            chosen.map(Path::to_owned),
+            named("ANDROID_HOME"),
+            named("ANDROID_SDK_ROOT"),
+            usual,
+        ];
+        places.into_iter().flatten().find_map(|sdk| {
+            let android = Self { sdk };
+            (android.adb().is_file() && android.emulator().is_file()).then_some(android)
+        })
+    }
+
+    pub fn sdk(&self) -> &Path {
+        &self.sdk
+    }
+
+    fn adb(&self) -> PathBuf {
+        let name = format!("adb{}", env::consts::EXE_SUFFIX);
+        self.sdk.join("platform-tools").join(name)
+    }
+
+    fn emulator(&self) -> PathBuf {
+        let name = format!("emulator{}", env::consts::EXE_SUFFIX);
+        self.sdk.join("emulator").join(name)
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("ANDROID_HOME", &self.sdk)
+            .env("ANDROID_SDK_ROOT", &self.sdk)
+            .stdin(Stdio::null());
+        leave_app_image(&mut command);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        command
+    }
+
+    /// Every device, running or not.
+    pub fn devices(&self) -> Result<Vec<AndroidDevice>, PlatformError> {
+        let mut list = self.command(&self.emulator());
+        let names = finish("emulator", list.arg("-list-avds"), QUICK)?;
+        let running = self.running()?;
+        // It prints notes, too.
+        let names = names.lines().map(str::trim).filter(|line| {
+            let is_name = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            !line.is_empty() && line.chars().all(is_name)
+        });
+        Ok(names
+            .map(|name| {
+                let found = running.iter().find(|(_, running)| running == name);
+                AndroidDevice {
+                    name: name.to_owned(),
+                    serial: found.map(|(serial, _)| serial.clone()),
+                }
+            })
+            .collect())
+    }
+
+    /// The serial and the name of each running emulator.
+    fn running(&self) -> Result<Vec<(String, String)>, PlatformError> {
+        // It leaves a server behind, which would keep our pipes open.
+        let mut server = self.command(&self.adb());
+        server.arg("start-server");
+        server.stdout(Stdio::null()).stderr(Stdio::null());
+        wait(&mut server.spawn()?, QUICK);
+
+        let mut list = self.command(&self.adb());
+        let list = finish("adb", list.arg("devices"), QUICK)?;
+        let serials = list.lines().filter_map(|line| line.split('\t').next());
+        let emulators = serials.filter(|serial| serial.starts_with("emulator-"));
+        Ok(emulators
+            .filter_map(|serial| {
+                let name = self.on(serial, &["emu", "avd", "name"], QUICK).ok()?;
+                Some((serial.to_owned(), name.lines().next()?.trim().to_owned()))
+            })
+            .collect())
+    }
+
+    fn on(&self, serial: &str, args: &[&str], limit: Duration) -> Result<String, PlatformError> {
+        let mut command = self.command(&self.adb());
+        finish("adb", command.args(["-s", serial]).args(args), limit)
+    }
+
+    fn shell(&self, serial: &str, line: &str) -> Result<String, PlatformError> {
+        self.on(serial, &["shell", line], QUICK)
+    }
+
+    /// Start this device if it is not running, and let all its apps go through
+    /// PeekWire. Returns its serial. May take minutes.
+    pub fn open(&self, name: &str, launcher: &Launcher) -> Result<String, PlatformError> {
+        let running = self.running()?.into_iter().find(|(_, one)| one == name);
+        let serial = match running {
+            Some((serial, _)) => serial,
+            None => self.boot(name, &launcher.dir.join("android.log"))?,
+        };
+        self.wait_for_android(&serial)?;
+        self.become_root(&serial)?;
+        self.trust(&serial, launcher)?;
+        let proxy = format!("{HOST}:{}", launcher.proxy.port());
+        self.shell(&serial, &format!("settings put global http_proxy {proxy}"))?;
+        Ok(serial)
+    }
+
+    /// Let the device reach the internet without PeekWire again.
+    pub fn disconnect(&self, serial: &str) -> Result<(), PlatformError> {
+        let line = "settings put global http_proxy :0";
+        self.on(serial, &["shell", line], Duration::from_secs(5))
+            .map(drop)
+    }
+
+    /// Install an app. Several files are the parts of one app.
+    pub fn install(&self, serial: &str, files: &[PathBuf]) -> Result<(), PlatformError> {
+        let mut command = self.command(&self.adb());
+        let how = if files.len() > 1 {
+            "install-multiple"
+        } else {
+            "install"
+        };
+        command.args(["-s", serial, how, "-r"]).args(files);
+        finish("adb", &mut command, INSTALL).map(drop)
+    }
+
+    fn boot(&self, name: &str, log: &Path) -> Result<String, PlatformError> {
+        let output = File::create(log)?;
+        let mut command = self.command(&self.emulator());
+        command.args(["-avd", name, "-no-metrics"]);
+        command.stdout(output.try_clone()?).stderr(output);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + BOOT;
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait()? {
+                let said = fs::read_to_string(log).unwrap_or_default();
+                let is_reason = |line: &&str| {
+                    ["ERROR", "FATAL", "PANIC"]
+                        .iter()
+                        .any(|word| line.contains(word))
+                };
+                let reason = said.lines().rfind(is_reason).map(str::to_owned);
+                let reason = reason.unwrap_or_else(|| status.to_string());
+                return Err(refused("the Android emulator", reason));
+            }
+            if let Some((serial, _)) = self.running()?.into_iter().find(|(_, one)| one == name) {
+                // Somebody has to take note of its end.
+                thread::spawn(move || child.wait());
+                return Ok(serial);
+            }
+            thread::sleep(PAUSE);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(refused("the Android emulator", "it did not start in time"))
+    }
+
+    fn wait_for_android(&self, serial: &str) -> Result<(), PlatformError> {
+        self.wait_until(serial, "getprop sys.boot_completed", "1", BOOT)
+            .map_err(|_| refused("Android", "it did not start in time"))
+    }
+
+    fn wait_until(
+        &self,
+        serial: &str,
+        line: &str,
+        wanted: &str,
+        limit: Duration,
+    ) -> Result<(), PlatformError> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let answer = self.shell(serial, line);
+            if answer.as_ref().is_ok_and(|answer| answer.trim() == wanted) {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(answer
+                    .err()
+                    .unwrap_or_else(|| refused("Android", "no answer in time")));
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+
+    fn become_root(&self, serial: &str) -> Result<(), PlatformError> {
+        // How it ends says nothing: the connection breaks when it works.
+        let answer = match self.on(serial, &["root"], QUICK) {
+            Ok(answer) => answer,
+            Err(error) => error.to_string(),
+        };
+        if answer.contains("cannot run as root") {
+            return Err(refused(
+                "Android",
+                "this device keeps its certificates to itself. Make one from an image named “Google APIs”, not “Google Play”",
+            ));
+        }
+        self.wait_until(serial, "id -u", "0", QUICK)
+    }
+
+    fn trust(&self, serial: &str, launcher: &Launcher) -> Result<(), PlatformError> {
+        let dir = launcher.dir.join("android");
+        fs::create_dir_all(&dir)?;
+        for (name, text) in [
+            ("peekwire.pem", launcher.cert_pem),
+            ("peekwire-trust.sh", SCRIPT),
+        ] {
+            let file = dir.join(name);
+            // A shell of Android does not like the line ends of Windows.
+            fs::write(&file, text.replace('\r', ""))?;
+            let to = format!("{TEMP}/{name}");
+            self.on(serial, &["push", &file.to_string_lossy(), &to], QUICK)?;
+        }
+        let key = BASE64_STANDARD.encode(launcher.cert_key);
+        let line = format!("sh {TEMP}/peekwire-trust.sh {TEMP}/peekwire.pem {CERT_FILE} '{key}'");
+        match self.shell(serial, &line)?.trim() {
+            "trusted" => Ok(()),
+            other => Err(refused("Android", other)),
+        }
+    }
+}
+
+/// Whether it ended in time. Otherwise it is ended.
+fn wait(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// Run a command that prints little, and return that.
+fn finish(name: &str, command: &mut Command, limit: Duration) -> Result<String, PlatformError> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| refused(name, error))?;
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.map(|mut pipe| pipe.read_to_end(&mut bytes));
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    };
+    let output = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let errors = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    if !wait(&mut child, limit) {
+        return Err(refused(name, "no answer in time"));
+    }
+    let status = child.wait()?;
+    let output = output.join().unwrap_or_default();
+    if status.success() {
+        return Ok(output);
+    }
+    let errors = errors.join().unwrap_or_default();
+    Err(refused(
+        name,
+        match (errors.trim(), output.trim()) {
+            ("", "") => status.to_string(),
+            ("", text) | (text, _) => text.to_owned(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_sdk_needs_both_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let here =
+            |android: Option<Android>| android.is_some_and(|android| android.sdk() == dir.path());
+        assert!(!here(Android::find(Some(dir.path()))));
+        let android = Android {
+            sdk: dir.path().to_owned(),
+        };
+        for program in [android.adb(), android.emulator()] {
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(program, "").unwrap();
+        }
+        assert!(here(Android::find(Some(dir.path()))));
+    }
+
+    #[test]
+    fn a_silent_program_is_ended() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("sleep");
+            command.arg("30");
+            command
+        };
+        let start = Instant::now();
+        let error = finish("it", &mut command, Duration::from_millis(200)).unwrap_err();
+        assert!(error.to_string().contains("no answer"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+}

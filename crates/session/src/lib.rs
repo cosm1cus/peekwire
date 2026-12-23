@@ -2,12 +2,13 @@
 //! settings, and the server for AI clients. The window and the command line are
 //! both built on this.
 
+pub mod android;
 mod network;
 pub mod settings;
 pub mod traffic;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env,
     error::Error,
     fs,
@@ -72,6 +73,8 @@ pub struct Session {
     /// Held while the settings are written.
     saving: Mutex<()>,
     system_proxy: SystemProxy,
+    /// Connected emulators, and the port of the proxy that each looks for.
+    android: Mutex<HashMap<String, u16>>,
     /// Whether changes are kept for the next start.
     is_kept: bool,
     inner: Mutex<Inner>,
@@ -155,6 +158,7 @@ impl Session {
             restarting: tokio::sync::Mutex::default(),
             saving: Mutex::default(),
             system_proxy: SystemProxy::new(&dir),
+            android: Mutex::default(),
             is_kept,
             inner: Mutex::new(Inner {
                 settings,

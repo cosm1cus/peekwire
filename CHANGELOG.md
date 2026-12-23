@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Android emulator: PeekWire starts it, adds its certificate to those of the system and sets the
+  proxy, so you see the traffic of apps made by others. Also installs `.apk` files.
+
 ## 0.4.0 (2026-12-23)
 
 - `peekwire-cli`: PeekWire without a window. Runs a command with the same rules as in the window,

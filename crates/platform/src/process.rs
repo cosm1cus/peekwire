@@ -102,6 +102,10 @@ fn app_name(path: &Path) -> Option<String> {
         return Some(name.to_owned());
     }
     let file = path.file_name()?.to_string_lossy();
+    // The parts of the emulator that connect for the apps in it.
+    if file.starts_with("netsimd") || file.starts_with("qemu-system-") {
+        return Some("Android emulator".to_owned());
+    }
     let name = file
         .strip_suffix(".exe")
         .or_else(|| file.strip_suffix(".EXE"));

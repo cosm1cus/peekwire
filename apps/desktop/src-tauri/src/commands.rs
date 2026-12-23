@@ -9,6 +9,7 @@ use peekwire_platform::{
 use peekwire_protocols::{Part, View, look, protobuf::Detail};
 use peekwire_session::{
     Session,
+    android::AndroidState,
     settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
     traffic::{Opened, Saving},
 };
@@ -265,6 +266,44 @@ pub async fn open_browser(app: App<'_>, id: String) -> Result<(), String> {
 pub async fn open_terminal(app: App<'_>) -> Result<(), String> {
     blocking(&app, |app| {
         app.launcher()?.open_terminal().map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn android(app: App<'_>) -> Result<AndroidState, String> {
+    blocking(&app, |app| app.android()).await
+}
+
+/// Ask for the folder of the Android SDK.
+#[tauri::command]
+pub async fn choose_android_sdk(window: WebviewWindow, app: App<'_>) -> Result<(), String> {
+    blocking(&app, move |app| match files::choose(&window, true)? {
+        Some(sdk) => app.set_android_sdk(sdk.into()),
+        None => Ok(()),
+    })
+    .await
+}
+
+/// Start an Android emulator whose apps go through the proxy.
+#[tauri::command]
+pub async fn open_android(app: App<'_>, name: String) -> Result<(), String> {
+    blocking(&app, move |app| app.open_android(&name)).await
+}
+
+/// Ask for an app and install it. Returns whether the user chose one.
+#[tauri::command]
+pub async fn install_on_android(
+    window: WebviewWindow,
+    app: App<'_>,
+    name: String,
+) -> Result<bool, String> {
+    blocking(&app, move |app| {
+        let files = files::choose_android_app(&window)?;
+        if files.is_empty() {
+            return Ok(false);
+        }
+        app.install_on_android(&name, &files).map(|()| true)
     })
     .await
 }
