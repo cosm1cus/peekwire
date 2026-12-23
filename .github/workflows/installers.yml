@@ -49,16 +49,22 @@ jobs:
           sudo apt-get install -qy --no-install-recommends \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
             xvfb imagemagick xdg-utils file
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Licenses of others
+        run: |
+          (cd apps/desktop && npm ci)
+          node scripts/notices.mjs
       - name: Build
         working-directory: apps/desktop
         run: |
-          npm ci
           case "$RUNNER_OS" in
             Windows) options=(--bundles nsis) ;;
             macOS) options=(--bundles dmg --target universal-apple-darwin) ;;
             Linux) options=(--bundles deb,appimage) ;;
           esac
-          npm run tauri build -- --ci "${options[@]}" -- --locked
+          npm run tauri build -- --ci --config src-tauri/tauri.installer.json "${options[@]}" -- --locked
           mkdir -p "$GITHUB_WORKSPACE/installers"
           find "$GITHUB_WORKSPACE/target" -path '*/release/bundle/*' -type f \
             \( -name 'PeekWire_*.exe' -o -name 'PeekWire_*.dmg' -o -name 'PeekWire_*.deb' -o -name 'PeekWire_*.AppImage' \) \
@@ -72,6 +78,7 @@ jobs:
               powershell -NoProfile -Command \
                 'Start-Process -Wait -FilePath (Get-Item installers\*-setup.exe).FullName -ArgumentList "/S"'
               app="$(cygpath "$LOCALAPPDATA")/PeekWire/peekwire.exe"
+              test -s "$(dirname "$app")/THIRD-PARTY-NOTICES.html"
               ;;
             macOS)
               hdiutil attach -nobrowse -mountpoint /tmp/peekwire installers/*.dmg
@@ -79,10 +86,12 @@ jobs:
               codesign --verify --strict /Applications/PeekWire.app
               lipo -archs /Applications/PeekWire.app/Contents/MacOS/peekwire
               app=/Applications/PeekWire.app/Contents/MacOS/peekwire
+              test -s /Applications/PeekWire.app/Contents/Resources/THIRD-PARTY-NOTICES.html
               ;;
             Linux)
               sudo apt-get install -qy ./installers/*.deb
               app="$(command -v peekwire)"
+              dpkg -L "$(dpkg -S "$app" | cut -d: -f1)" | grep THIRD-PARTY-NOTICES.html
               xvfb-run -s '-screen 0 1400x900x24' bash .github/smoke.sh "$app"
               rm -r smoke/data
               chmod +x installers/*.AppImage

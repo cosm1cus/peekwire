@@ -3789,14 +3789,14 @@ dependencies = [
 
 [[package]]
 name = "peekwire-android-relay"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "socket2",
 ]
 
 [[package]]
 name = "peekwire-capture"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "getrandom 0.4.4",
  "if-addrs",
@@ -3811,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "dirs",
@@ -3826,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "brotli",
  "bytes",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "peekwire-capture",
  "peekwire-core",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-engine"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -3893,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-mcp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "http",
@@ -3915,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-platform"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-protocols"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "peekwire-core",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-script"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "peekwire-core",
  "rquickjs",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-session"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "peekwire-capture",
  "peekwire-core",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "peekwire-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",

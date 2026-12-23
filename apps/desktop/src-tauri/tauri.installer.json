@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "../../../target/THIRD-PARTY-NOTICES.html": "THIRD-PARTY-NOTICES.html" }
+  }
+}

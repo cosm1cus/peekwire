@@ -74,7 +74,8 @@ Windows it includes Linux through WSL. Set `PEEKWIRE_MAC` to a Mac that `ssh` ca
 1. Set the version in `Cargo.toml` and `apps/desktop/package.json`, and date its part of
    `CHANGELOG.md`.
 2. Push a tag such as `v0.6.0`. The [release workflow](../.github/workflows/release.yml) builds the
-   installers, installs and opens them, and puts them in a draft release.
+   installers, installs and opens them, and puts them in a draft release. `scripts/notices.mjs` collects
+   the licenses of others for them.
 3. Read the draft and publish it.
 
 Installers from the **Actions** page, without a release: start CI by hand with *installers* ticked.

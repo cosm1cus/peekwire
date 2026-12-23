@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/cosm1cus/peekwire/actions/workflows/ci.yml"><img src="https://github.com/cosm1cus/peekwire/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/cosm1cus/peekwire/releases/latest"><img src="https://img.shields.io/github/v/release/cosm1cus/peekwire?color=8b5cf6" alt="Latest release"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-8b5cf6" alt="MIT or Apache-2.0 license"></a>
   <img src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-27272a" alt="Windows, macOS and Linux">
   <img src="https://img.shields.io/badge/Rust-2024-27272a?logo=rust&logoColor=white" alt="Rust 2024">
@@ -73,9 +74,24 @@ It is young: expect rough edges, and please [report them](https://github.com/cos
 
 ## Install
 
-There is no public release yet. The first one will bring installers for Windows, macOS and Linux. Until
-then, build PeekWire from source. You need Rust 1.97 or later, Node.js 22.12 or later, CMake, a C
-compiler and the [system packages for Tauri](https://tauri.app/start/prerequisites/).
+From the [latest release](https://github.com/cosm1cus/peekwire/releases/latest):
+
+- **Windows 10 / 11:** `PeekWire_<version>_x64-setup.exe`. The installer is not signed yet, so
+  SmartScreen may warn the first time: *More info → Run anyway*.
+- **macOS:** `PeekWire_<version>_universal.dmg`, for Apple silicon and Intel. Drag the app to
+  Applications. It is not notarized yet, so macOS refuses to open it the first time: allow it in
+  *System Settings → Privacy & Security → Open Anyway*.
+- **Linux:** `PeekWire_<version>_amd64.deb` for Ubuntu 22.04, Debian 12 or later, or
+  `PeekWire_<version>_amd64.AppImage` for others.
+- **Without a window:** `peekwire-cli_<version>_…` for the same systems, one file in an archive.
+
+The SHA-256 of every file is in `SHA256SUMS`. PeekWire then guides you through the certificate and the
+system proxy.
+
+### From source
+
+You need Rust 1.97 or later, Node.js 22.12 or later, CMake, a C compiler and the
+[system packages for Tauri](https://tauri.app/start/prerequisites/).
 
 ```sh
 git clone https://github.com/cosm1cus/peekwire.git
@@ -84,8 +100,7 @@ npm install
 npm run tauri build -- --no-bundle
 ```
 
-The program is then `target/release/peekwire` in the folder `peekwire`. Open it, and it guides you
-through the certificate and the system proxy.
+The program is then `target/release/peekwire` in the folder `peekwire`.
 
 ## Let your AI work with the traffic
 
@@ -143,7 +158,8 @@ PeekWire is free and stays free. If it saves you time, you can
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 PeekWire for Windows contains `wintun.dll` by WireGuard LLC, unchanged and under
-[its own license](crates/capture/wintun/LICENSE.txt).
+[its own license](crates/capture/wintun/LICENSE.txt). Each download has the licenses of everything by
+others in `THIRD-PARTY-NOTICES.html`.
 
 ## Credits
 

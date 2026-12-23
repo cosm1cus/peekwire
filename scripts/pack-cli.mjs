@@ -4,7 +4,7 @@
 //
 // It has no installer: on a CI computer, one file is easier.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,6 +41,10 @@ if (process.platform === "darwin") {
   copyFileSync(build(), program);
 }
 for (const file of ["LICENSE-MIT", "LICENSE-APACHE"]) copyFileSync(join(root, file), join(folder, file));
+// Made by notices.mjs. Only what is published needs it.
+const notices = "THIRD-PARTY-NOTICES.html";
+if (existsSync(join(root, "target", notices))) copyFileSync(join(root, "target", notices), join(folder, notices));
+else if (process.env.CI && process.env.GITHUB_ACTIONS) throw new Error(`${notices} is missing`);
 if (!run(program, "--version").includes(version)) throw new Error("the program has another version");
 
 const archive = join(out, `${name}.${ending}`);

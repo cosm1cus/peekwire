@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-23)
+
+The first public release.
 
 - Running programs on Windows: choose programs that ignore a proxy, and PeekWire sees their traffic.
-  Windows asks for permission each time. The other programs go on as before.
+  Windows asks for permission each time. The other programs go on as before. New, and not yet tried
+  together with a VPN or after the computer slept.
+- Each download contains the licenses of the software by others that is inside.
 
 ## 0.5.0 (2026-12-23)
 
