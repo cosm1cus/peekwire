@@ -18,7 +18,7 @@ import { byApp } from "./hosts";
 import { isMod, letterOf, shortcut } from "./keys";
 import type { Entry, Item, Point } from "./Menu";
 import { PausedDialog } from "./PausedDialog";
-import { addressOf, KINDS, likeResponse, newAction, newRule } from "./rules";
+import { addressOf, answerText, KINDS, likeResponse, newAction, newRule } from "./rules";
 import { PhonesDialog } from "./PhonesDialog";
 import { RulesDialog } from "./RulesDialog";
 import { SaveDialog } from "./SaveDialog";
@@ -44,7 +44,7 @@ type Open =
   | { dialog: "ai"; add: string[] }
   | { dialog: "save"; ids: number[] }
   | { dialog: "compose"; from: number | null; pasted: FromCurl | null }
-  | { dialog: "rules"; edit: Rule | null }
+  | { dialog: "rules"; edit: Rule | null; note: string | null }
   | { dialog: "paused"; first: number }
   | { dialog: "compare"; ids: [number, number] };
 
@@ -215,7 +215,8 @@ export function App({ backend }: { backend: Backend }) {
   const previous = flow && previousLike(flow, view.rows);
 
   const settings = () => setOpen({ dialog: "settings" });
-  const editRule = (edit: Rule | null) => setOpen({ dialog: "rules", edit });
+  const editRule = (edit: Rule | null, note: string | null = null) =>
+    setOpen({ dialog: "rules", edit, note });
   const compose = (from: number | null) => setOpen({ dialog: "compose", from, pasted: null });
   const save = (flows: Summary[]) =>
     setOpen({ dialog: "save", ids: flows.map((flow) => flow.id) });
@@ -364,13 +365,14 @@ export function App({ backend }: { backend: Backend }) {
     run(async () => {
       const url = kind === "dns" ? detail.host : addressOf(detail);
       let action = newAction(kind);
+      let note = null;
       if (action.kind === "mapLocal" && detail.status !== null) {
         const body = await backend.body(detail.id, false, MAX_LOCAL);
-        // What is not text has to come from a file.
-        const text = body.data.includes(0) ? "" : new TextDecoder().decode(body.data);
-        action = likeResponse(detail, text);
+        const answer = answerText(detail, body);
+        action = likeResponse(detail, answer.text);
+        note = answer.note;
       }
-      editRule(newRule(action, url));
+      editRule(newRule(action, url), note);
     });
 
   const [approval] = waiting.approvals;
@@ -705,6 +707,7 @@ export function App({ backend }: { backend: Backend }) {
           actions={actions}
           rules={rules}
           edit={open.edit}
+          note={open.note}
           onClose={close}
         />
       )}

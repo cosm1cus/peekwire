@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Changes, FlowDetail, Summary } from "./api";
+import type { BodyNote, Changes, FlowDetail, Summary } from "./api";
 import { differs, previousLike, requestPairs, sideBySide } from "./compare";
 import { asTable, COLUMNS, EMPTY_LAYOUT, isShown, template } from "./columns";
 import { said } from "./copying";
@@ -18,7 +18,7 @@ import {
 import { byApp, covers } from "./hosts";
 import { letterOf } from "./keys";
 import { sameProgram, toProgram } from "./programs";
-import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
+import { addressOf, answerText, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
 import { all, extend, NOTHING_SELECTED, one, toggle } from "./selection";
 import { Traffic } from "./traffic";
 import { placeAt } from "./useRows";
@@ -306,6 +306,32 @@ test("a rule about a request leaves out its query", () => {
     headers: [["Content-Type", "text/html"]],
     body: { text: "hello" },
   });
+});
+
+test("an answer becomes the text of a rule", () => {
+  const read = (type: string, bytes: number[], note: BodyNote = "whole") => {
+    const detail = {
+      ...flow(1), responseHeaders: [["Content-Type", type]], responseBody: { partial: false },
+    } as unknown as FlowDetail;
+    const answer = answerText(detail, { note, data: Uint8Array.from(bytes) });
+    const rule = likeResponse(detail, answer.text);
+    return { ...answer, type: rule.kind === "mapLocal" && rule.headers[0]![1] };
+  };
+  expect(read('text/html; Charset="windows-1251"; a=b', [0xef, 0xf0, 0xe8])).toEqual({
+    text: "при", note: null, type: "text/html; Charset=utf-8; a=b",
+  });
+  expect(read("text/plain;charset=utf-16le", [0x3f, 4])).toMatchObject({ text: "п", type: "text/plain;charset=utf-8" });
+  expect(read("text/html", [0xd0, 0xbf])).toEqual({ text: "п", note: null, type: "text/html" });
+  for (const [type, bytes] of [
+    ["text/html", [0xef, 0xf0]], ["image/png", [0x50, 0]], ["text/html; charset=unheard-of", [0x50]],
+  ] as const) {
+    const { text, note, type: kept } = read(type, [...bytes]);
+    expect([text, kept]).toEqual([null, type]);
+    expect(note).toContain("could not be read");
+  }
+  const part = read("text/html", [0x50, 0xd0], "cut");
+  expect(part.text).toBe("P");
+  expect(part.note).toContain("Only the first 2 B");
 });
 
 test("rules are described in a few words", () => {

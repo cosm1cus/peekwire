@@ -1,6 +1,7 @@
 // What the window knows about rules, without any of its parts.
 
-import type { ChangeKind, Edit, FlowDetail, Rule, RuleAction, RuleKind, Summary } from "./api";
+import type { BodyContent, ChangeKind, Edit, FlowDetail, Rule, RuleAction, RuleKind, Summary } from "./api";
+import { size } from "./format";
 
 /** In the order in which they work. */
 export const KINDS: [RuleKind, name: string, explanation: string][] = [
@@ -145,12 +146,47 @@ export const isForHost = (kind: RuleKind) => kind === "dns";
 /** Describe the body itself, which will be another one. */
 const FRAMING = /^(content-length|content-encoding|transfer-encoding|connection|date)$/i;
 
-/** Answer the way the server just did. */
-export const likeResponse = (detail: FlowDetail, body: string): RuleAction => ({
+const CHARSET = /(;\s*charset\s*=\s*)("[^"]*"|[^;\s]*)/i;
+const isType = (name: string) => name.toLowerCase() === "content-type";
+
+/** The text of an answer for a rule, and what the user has to know about it. */
+export function answerText(
+  detail: FlowDetail,
+  { data, note }: BodyContent,
+): { text: string | null; note: string | null } {
+  const type = detail.responseHeaders.find(([name]) => isType(name))?.[1] ?? "";
+  const charset = CHARSET.exec(type)?.[2]?.replaceAll('"', "") || "utf-8";
+  const isPart = note === "cut" || note === "damaged" || detail.responseBody.partial;
+  let text: string | null = null;
+  try {
+    // The end of a part may split a character.
+    text = new TextDecoder(charset, { fatal: true }).decode(data, { stream: isPart });
+  } catch {
+    // Not text, or an encoding that nobody knows.
+  }
+  // Only UTF-16 has zero bytes in ordinary text.
+  if (text === null || text.includes("\0")) {
+    return { text: null, note: "This answer could not be read as text. Choose a file to answer with it." };
+  }
+  return {
+    text,
+    note: isPart
+      ? `Only the first ${size(data.length)} of the answer are here. Choose a file to answer with all of it.`
+      : null,
+  };
+}
+
+/** Answer the way the server just did. The text of a rule is sent as UTF-8. */
+export const likeResponse = (detail: FlowDetail, body: string | null): RuleAction => ({
   kind: "mapLocal",
   status: detail.status ?? 200,
-  headers: detail.responseHeaders.filter(([name]) => !FRAMING.test(name)),
-  body: { text: body },
+  headers: detail.responseHeaders
+    .filter(([name]) => !FRAMING.test(name))
+    .map(([name, value]) => [
+      name,
+      body !== null && isType(name) ? value.replace(CHARSET, "$1utf-8") : value,
+    ]),
+  body: { text: body ?? "" },
 });
 
 /** What a rule does, in a few words. */

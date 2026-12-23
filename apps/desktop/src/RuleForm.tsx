@@ -6,6 +6,8 @@ import { CHANGES, changeTo, FIELDS, isForHost, KINDS, SPEEDS } from "./rules";
 interface Props {
   backend: Backend;
   rule: Rule;
+  /** What to know about it before it is saved. */
+  note: string | null;
   /** Failures are shown here. */
   onSave(rule: Rule): Promise<void>;
   onCancel(): void;
@@ -13,7 +15,7 @@ interface Props {
 
 type Of<K extends RuleAction["kind"]> = Rule & Extract<RuleAction, { kind: K }>;
 
-export function RuleForm({ backend, rule: start, onSave, onCancel }: Props) {
+export function RuleForm({ backend, rule: start, note, onSave, onCancel }: Props) {
   const [rule, setRule] = useState(start);
   const [methods, setMethods] = useState(start.match.methods.join(", "));
   const [headers, setHeaders] = useState(
@@ -126,6 +128,7 @@ export function RuleForm({ backend, rule: start, onSave, onCancel }: Props) {
         {rule.id === 0 ? "New rule" : "Edit rule"}: {name}
       </h1>
       <p>{explanation}</p>
+      {note && <p className="warning" role="status">{note}</p>}
       <label>
         {isForHost(rule.kind) ? "Host" : rule.match.regex ? "Regular expression" : "Address"}
         <input

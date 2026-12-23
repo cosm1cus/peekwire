@@ -11,10 +11,12 @@ interface Props {
   rules: Rules;
   /** Start with this rule, which may be a new one. */
   edit: Rule | null;
+  /** What to know about it. */
+  note: string | null;
   onClose(): void;
 }
 
-export function RulesDialog({ backend, actions, rules, edit, onClose }: Props) {
+export function RulesDialog({ backend, actions, rules, edit, note, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [editing, setEditing] = useState(edit);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +47,7 @@ export function RulesDialog({ backend, actions, rules, edit, onClose }: Props) {
         <RuleForm
           backend={backend}
           rule={editing}
+          note={note}
           onSave={async (rule) => {
             await backend.saveRule(rule);
             if (edit) onClose();
