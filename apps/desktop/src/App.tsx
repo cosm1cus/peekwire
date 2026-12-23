@@ -15,7 +15,7 @@ import { type FromCurl, fromPaste } from "./curl";
 import { Detail } from "./Detail";
 import { appOf, describe, EMPTY_QUERY } from "./filter";
 import { byApp } from "./hosts";
-import { isMod, shortcut } from "./keys";
+import { isMod, letterOf, shortcut } from "./keys";
 import type { Entry, Item, Point } from "./Menu";
 import { PausedDialog } from "./PausedDialog";
 import { addressOf, KINDS, likeResponse, newAction, newRule } from "./rules";
@@ -142,14 +142,14 @@ export function App({ backend }: { backend: Backend }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "f") {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && letterOf(event) === "f") {
         // The content viewer has a search of its own.
         if ((event.target as Element).closest?.(".cm-editor")) return;
         event.preventDefault();
         filterInput.current?.select();
       } else if ((event.target as Element).closest?.("dialog") || event.defaultPrevented) {
         // It has keys of its own.
-      } else if (isMod(event) && !event.shiftKey && event.key.toLowerCase() === "n") {
+      } else if (isMod(event) && !event.shiftKey && letterOf(event) === "n") {
         event.preventDefault();
         setOpen((open) => open ?? { dialog: "compose", from: null, pasted: null });
       } else if (event.key === "Escape") {

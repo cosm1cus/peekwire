@@ -15,6 +15,7 @@ import {
   size,
 } from "./format";
 import { byApp, covers } from "./hosts";
+import { letterOf } from "./keys";
 import { sameProgram, toProgram } from "./programs";
 import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
 import { all, extend, NOTHING_SELECTED, one, toggle } from "./selection";
@@ -293,6 +294,18 @@ test("programs are found by a name or a path", () => {
   expect(toProgram("curl.com.exe")).toBe("curl.com.exe");
   for (const text of ["", "  ", "C:\\Games\\", "a\tb", "*.exe"]) expect(toProgram(text)).toBeNull();
   expect(sameProgram("Discord.exe", "DISCORD.EXE")).toBe(true);
+});
+
+test("shortcuts work in every layout", () => {
+  for (const [key, code, expected] of [
+    ["c", "KeyC", "c"], ["C", "KeyC", "c"], ["с", "KeyC", "c"], ["С", "KeyC", "c"], ["ф", "KeyA", "a"],
+    ["α", "KeyA", "a"], ["ื", "KeyN", "n"],
+    // Dvorak, AZERTY and Polish name their letters themselves.
+    ["j", "KeyC", "j"], ["c", "KeyI", "c"], ["a", "KeyQ", "a"], [",", "KeyM", null], ["ć", "KeyC", null],
+    ["Enter", "Enter", null], ["5", "Digit5", null], ["ї", "BracketRight", null], ["©", "KeyC", null],
+  ] as const) {
+    expect(letterOf({ key, code })).toBe(expected);
+  }
 });
 
 test("rows are chosen like files", () => {

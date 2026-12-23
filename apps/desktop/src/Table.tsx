@@ -8,7 +8,7 @@ import {
 } from "./columns";
 import { isFailed, pathOf } from "./filter";
 import { duration, time } from "./format";
-import { isMac, isMod } from "./keys";
+import { isMac, isMod, letterOf } from "./keys";
 import type { Entry, Point } from "./Menu";
 import { all, extend, NOTHING_SELECTED, one, type Selection, toggle } from "./selection";
 import type { Sort, View } from "./traffic";
@@ -115,8 +115,8 @@ export function Table({ view, selection, onSelect, onPick, onCopy, onMenu, onSor
   }, [selection.lead, rows, show]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const key = event.key.toLowerCase();
     if (isMod(event) && !event.altKey) {
+      const key = letterOf(event);
       if (key === "a" && !event.shiftKey) {
         event.preventDefault();
         onSelect(all(selection, rows));

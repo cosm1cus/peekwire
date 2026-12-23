@@ -2,7 +2,7 @@ import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, use
 import type { Backend, FlowDetail, PhaseName, RejectedHost, RuleKind, Summary } from "./api";
 import { BodyView } from "./BodyView";
 import { duration, formatHeaders, size } from "./format";
-import { isMod, shortcut } from "./keys";
+import { isMod, letterOf, shortcut } from "./keys";
 import { type Entry, Menu } from "./Menu";
 import { Messages } from "./Messages";
 import { KINDS } from "./rules";
@@ -427,7 +427,7 @@ function Pairs({ pairs, asText, onCopyText }: PairsProps) {
     onCopyText(value, name);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (isMod(event) && event.key.toLowerCase() === "c" && !getSelection()?.toString()) {
+    if (isMod(event) && letterOf(event) === "c" && !getSelection()?.toString()) {
       copy(at);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const next = Math.min(Math.max(at + (event.key === "ArrowDown" ? 1 : -1), 0), pairs.length - 1);
