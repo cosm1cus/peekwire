@@ -9,11 +9,16 @@ mod udp;
 use std::{
     env,
     error::Error,
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpStream},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::Path,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
     process::{self, ExitCode},
     ptr,
     sync::{Arc, PoisonError, RwLock},
@@ -23,6 +28,7 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::ERROR_CANCELLED,
+    Storage::FileSystem::GetFinalPathNameByHandleW,
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE},
 };
 use wintun::Wintun;
@@ -178,11 +184,35 @@ fn load(path: &Path) -> Result<(File, Wintun), Box<dyn Error>> {
     if content != WINTUN {
         return Err(format!("{} was changed", path.display()).into());
     }
+    // The given path may lead through a link, and to another file by now.
+    let path = real_path(&file)?;
     // SAFETY: the library is that of WireGuard, whose functions `wintun`
     // describes.
     #[allow(unsafe_code)]
     let library = unsafe { wintun::load_from_path(path)? };
     Ok((file, library))
+}
+
+/// Where an open file is, without any links. While it is open, neither it nor
+/// the folders around it can be replaced.
+fn real_path(file: &File) -> io::Result<PathBuf> {
+    // Longer than any path of Windows.
+    let mut path = vec![0; 32 * 1024 + 1];
+    // SAFETY: the handle is valid, and the length is that of the buffer.
+    #[allow(unsafe_code)]
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            0,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = path.get(..length).ok_or(io::ErrorKind::InvalidFilename)?;
+    Ok(OsString::from_wide(path).into())
 }
 
 #[cfg(test)]
@@ -205,6 +235,29 @@ mod tests {
         // Windows keeps the file of a loaded library.
         drop(loaded);
         let _ = dir.close();
+    }
+
+    #[test]
+    fn a_link_does_not_hide_where_a_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let [real, other, link] = ["real", "other", "link"].map(|name| dir.path().join(name));
+        for folder in [&real, &other] {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("wintun.dll"), WINTUN).unwrap();
+        }
+        let point_to = |folder: &Path| {
+            let _ = fs::remove_dir(&link);
+            let made = process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&link, folder])
+                .output();
+            assert!(made.unwrap().status.success());
+        };
+        point_to(&real);
+        let file = File::open(link.join("wintun.dll")).unwrap();
+        point_to(&other);
+        let expected = fs::canonicalize(real.join("wintun.dll")).unwrap();
+        assert_eq!(real_path(&file).unwrap(), expected);
     }
 
     /// Needs the rights of an administrator and changes the network for some
