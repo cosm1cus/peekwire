@@ -18,7 +18,8 @@ How to see and change traffic with PeekWire. Back to the [README](../README.md).
 1. **Trust the certificate.** PeekWire makes one on your computer and signs with it what it decrypts.
    Your system asks you to confirm. You can remove it in the settings at any time.
 2. **Turn on System proxy.** Programs that follow the settings of the system now go through PeekWire.
-   When you close it, the setting goes back to what it was, also after a crash.
+   When you close it, the setting goes back to what it was, also after a crash. After a power cut,
+   it goes back when you open PeekWire again. Until then, those programs have no internet.
 
 You can do without both: [start one browser or terminal](#one-browser-or-terminal) instead.
 
@@ -37,6 +38,7 @@ where its time went: DNS, connect, TLS, waiting.
 | `cart` | requests with this text anywhere in the row |
 | `status:4xx -image` | errors of the client, without images |
 | `method:post host:api.example.com` | by method and host |
+| `host:=example.com` | this host only, without `api.example.com` |
 | `path:/v2/ app:chrome type:json` | by path, app and type of the content |
 | `op:AddToCart` | by GraphQL operation |
 
@@ -101,6 +103,9 @@ adapter disappears when you turn this off, close PeekWire, or it crashes. Good t
   changes. After that, PeekWire sets everything up again.
 - `ping` gets no answers while this is on. HTTP/3 of the chosen programs is refused, so that they
   use HTTP/2, which PeekWire can read.
+- If a server cannot be reached, a chosen program first sees a connection and then its end, instead of
+  an error at once.
+- Very large UDP packets, which are sent in several pieces, are lost.
 - Windows on ARM is not supported.
 
 ## Phones
@@ -134,7 +139,8 @@ servers directly again. The certificate is also only in the memory, so a cold bo
 Some apps do not work: those that accept only their own certificate, such as those of many banks,
 and those that open only if Google Play installed them. On a computer with an ARM processor, such
 as a Mac with Apple silicon, PeekWire sets only a proxy, so apps that ignore it are not seen and
-all apps are listed as “Android emulator”.
+all apps are listed as “Android emulator”. If you close such an emulator before PeekWire, it has no
+internet the next time until PeekWire is open.
 
 ## Rules
 

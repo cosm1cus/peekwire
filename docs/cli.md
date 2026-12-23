@@ -24,7 +24,8 @@ the command starts.
 
 `serve --ai-host api.example.com` lets an AI assistant see the traffic of that host. Before the
 assistant changes anything, you are asked in the terminal. If nobody is at the terminal, the answer
-is no. Tokens, cookies and passwords are hidden in all that is shown or saved, unless you add
+is no. Breakpoints only work for those hosts and while somebody is at the terminal. Otherwise they are
+left out. Tokens, cookies and passwords are hidden in all that is shown or saved, unless you add
 `--with-secrets`. The files of the window are read and never changed.
 
 `peekwire-cli <command> --help` lists all options.

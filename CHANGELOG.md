@@ -15,6 +15,24 @@ The first public release.
 - AI access: tick apps and their hosts instead of typing addresses.
 - Each download contains the licenses of the software by others that is inside.
 
+Fixed:
+
+- Requests failed with status 502 after a server had closed an idle connection.
+- Requests that an app cancelled stayed in the list as if they were still running.
+- After a power cut, the system proxy could stay on, or could not be turned on again.
+- Settings that cannot be read are no longer replaced by the defaults, and PeekWire says why it cannot
+  start.
+- With one app chosen, `http://` requests of other apps are left alone, too. Hosts that are not to be
+  decrypted stay so if an app connects to their IP address.
+- Tokens and passwords are also hidden in XML, in GraphQL and in values inside other values.
+- Rules work for addresses with `*` in the query or with letters beyond ASCII, and leave streams alone
+  that have no end.
+- Shortcuts work with Ukrainian and other keyboard layouts.
+- cURL commands that Chrome copies for the Windows command prompt can be pasted.
+- `curl` works in the terminal of PeekWire if your user name is not in Latin letters.
+- Very long bodies, lists and JSON texts no longer empty or cut off the window.
+- Java and .NET programs are listed by name on macOS and Linux.
+
 ## 0.5.0 (2026-12-23)
 
 - Android emulator: PeekWire starts it, adds its certificate to those of the system and redirects
