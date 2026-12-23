@@ -169,16 +169,20 @@ impl Android {
         self.wait_for_android(&serial)?;
         self.become_root(&serial)?;
         self.trust(&serial, launcher)?;
-        self.redirect(&serial, launcher)?;
+        self.redirect(name, &serial, launcher)?;
         Ok(serial)
     }
 
     /// Send the connections of all apps through PeekWire.
-    fn redirect(&self, serial: &str, launcher: &Launcher) -> Result<(), PlatformError> {
+    fn redirect(&self, name: &str, serial: &str, launcher: &Launcher) -> Result<(), PlatformError> {
         let proxy = format!("{HOST}:{}", launcher.proxy.port());
         let processor = self.shell(serial, "getprop ro.product.cpu.abi")?;
         if processor.trim() != "x86_64" {
-            // We have no relay for it. Most apps keep to this setting.
+            // We have no relay for it. Most apps keep to this setting. So does
+            // the device, even if it is closed before PeekWire.
+            let notes = notes(&launcher.dir);
+            fs::create_dir_all(&notes)?;
+            fs::write(notes.join(name), &proxy)?;
             let line = format!("settings put global http_proxy {proxy}");
             return self.shell(serial, &line).map(drop);
         }
@@ -227,6 +231,38 @@ impl Android {
         );
         self.on(serial, &["shell", &line], Duration::from_secs(5))
             .map(drop)
+    }
+
+    /// Take our proxy out of devices that still have it from an earlier time, as
+    /// after a crash. This finds those that run now and are not connected, by
+    /// their serials. `dir` is that of the [`Launcher`].
+    pub fn clear_leftovers(
+        &self,
+        dir: &Path,
+        is_connected: impl Fn(&str) -> bool,
+    ) -> Result<(), PlatformError> {
+        let notes = notes(dir);
+        // Without any, there is no need to start the tools of Android.
+        if !fs::read_dir(&notes).is_ok_and(|mut notes| notes.next().is_some()) {
+            return Ok(());
+        }
+        for (serial, name) in self.running()? {
+            let note = notes.join(name);
+            let Ok(proxy) = fs::read_to_string(&note) else {
+                continue;
+            };
+            let has_started = "getprop sys.boot_completed";
+            if is_connected(&serial) || self.shell(&serial, has_started)?.trim() != "1" {
+                continue;
+            }
+            // It may have another one by now.
+            let now = self.shell(&serial, "settings get global http_proxy")?;
+            if now.trim() == proxy {
+                self.shell(&serial, "settings put global http_proxy :0")?;
+            }
+            fs::remove_file(note)?;
+        }
+        Ok(())
     }
 
     /// Install an app. Several files are the parts of one app, and so are those
@@ -338,6 +374,12 @@ impl Android {
             other => Err(refused("Android", other)),
         }
     }
+}
+
+/// Has a file for each device that got our proxy as a setting, with the proxy
+/// in it.
+fn notes(dir: &Path) -> PathBuf {
+    dir.join("android").join("proxied")
 }
 
 /// `packages` has lines like `package:com.a.b uid:10143`, and `labels` like
@@ -476,6 +518,60 @@ mod tests {
             fs::write(program, "").unwrap();
         }
         assert!(here(Android::find(Some(dir.path()))));
+    }
+
+    /// With a script in place of `adb`.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_does_not_keep_our_proxy() {
+        use std::os::unix::fs::PermissionsExt;
+        let sdk = tempfile::tempdir().unwrap();
+        let android = Android {
+            sdk: sdk.path().to_owned(),
+        };
+        let setting = sdk.path().join("setting");
+        let script = r#"#!/bin/sh
+case "$*" in
+  devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
+  *'avd name') printf 'Pixel\r\nOK\r\n' ;;
+  *boot_completed) echo 1 ;;
+  *'get global http_proxy') cat "$ANDROID_HOME/setting" ;;
+  *'put global http_proxy :0') echo :0 > "$ANDROID_HOME/setting" ;;
+esac
+"#;
+        fs::create_dir_all(android.adb().parent().unwrap()).unwrap();
+        fs::write(android.adb(), script).unwrap();
+        fs::set_permissions(android.adb(), fs::Permissions::from_mode(0o700)).unwrap();
+
+        let ours = "10.0.2.2:9090";
+        let note = notes(sdk.path()).join("Pixel");
+        fs::create_dir_all(notes(sdk.path())).unwrap();
+        let clear = |now: &str, is_connected: bool| {
+            fs::write(&note, ours).unwrap();
+            fs::write(&setting, now).unwrap();
+            let is_connected = |serial: &str| serial == "emulator-5554" && is_connected;
+            android.clear_leftovers(sdk.path(), is_connected).unwrap();
+            let left = fs::read_to_string(&setting).unwrap();
+            (left.trim().to_owned(), note.exists())
+        };
+        assert_eq!(clear(ours, true), (ours.to_owned(), true));
+        assert_eq!(clear(ours, false), (":0".to_owned(), false));
+        // Somebody chose another one since.
+        assert_eq!(clear("proxy:1", false), ("proxy:1".to_owned(), false));
+    }
+
+    #[test]
+    fn without_leftovers_no_tools_are_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let android = Android {
+            sdk: dir.path().join("missing"),
+        };
+        android.clear_leftovers(dir.path(), |_| false).unwrap();
+        let note = notes(dir.path()).join("Pixel");
+        fs::create_dir_all(notes(dir.path())).unwrap();
+        fs::write(&note, "10.0.2.2:9090").unwrap();
+        assert!(android.clear_leftovers(dir.path(), |_| false).is_err());
+        assert!(note.exists(), "it is tried again the next time");
     }
 
     #[test]
