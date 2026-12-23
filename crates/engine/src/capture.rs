@@ -24,7 +24,7 @@ use tokio::time::timeout;
 use crate::{
     change::{Exchange, Next, headers},
     connect::{Route, ServerSide, ServerSlot, client},
-    event::{Direction, Event, FlowId, Opened, Payload, Recorder},
+    event::{Direction, Event, FlowId, Opened, Payload, Recorder, ServerUse},
     rejection::Rejections,
     rules::Rules,
     send::Own,
@@ -100,6 +100,27 @@ impl<S> Layer<S> for CaptureLayer {
     }
 }
 
+/// Records that an exchange failed if it is dropped before its answer came:
+/// the application gave up, or its connection is gone.
+struct Unanswered {
+    id: FlowId,
+    recorder: Arc<dyn Recorder>,
+    server: Option<ServerUse>,
+    is_over: bool,
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if !self.is_over {
+            self.recorder.record(Event::Failed {
+                id: self.id,
+                error: "It was cancelled before the answer came.".to_owned(),
+                server: self.server.take(),
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Capture<S> {
     inner: S,
@@ -136,6 +157,12 @@ where
             version: format!("{:?}", req.version()),
             headers: request.headers.clone(),
         });
+        let mut unanswered = Unanswered {
+            id,
+            recorder: recorder.clone(),
+            server: None,
+            is_over: false,
+        };
         let asked_url = request.url.clone();
         let mut exchange = Exchange {
             id,
@@ -158,6 +185,7 @@ where
                 let side = req.extensions().get_ref::<ServerSide>().cloned();
                 let side = side.filter(|_| self.shared.outside.is_some() && !is_elsewhere);
                 server = side.as_ref().map(|side| side.start_use(Opened::Before));
+                unanswered.server.clone_from(&server);
                 if server.is_none() {
                     req.extensions().insert(slot.clone());
                 }
@@ -195,6 +223,7 @@ where
             }
             Next::Stop => Err(Failure::Stopped),
         };
+        unanswered.is_over = true;
         let error = match answer {
             Ok(res) => {
                 tag_upgrade(res.extensions(), id);
