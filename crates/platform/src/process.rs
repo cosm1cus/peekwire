@@ -194,12 +194,17 @@ pub fn running_apps() -> Vec<String> {
     apps.into_iter().collect()
 }
 
-/// It has a bundle, and is not one of the many helpers of macOS.
+/// It has a bundle, and is not one of the many helpers of macOS. Widgets run
+/// even if their application is closed.
 fn is_mac_app(path: &Path) -> bool {
-    let is_bundle = path
+    let has = |extension| {
+        path.iter()
+            .any(|part| Path::new(part).extension() == Some(OsStr::new(extension)))
+    };
+    let is_helper = ["/System/Library", "/Library", "/usr"]
         .iter()
-        .any(|part| Path::new(part).extension() == Some(OsStr::new("app")));
-    is_bundle && !path.starts_with("/System/Library") && !path.starts_with("/usr")
+        .any(|dir| path.starts_with(dir));
+    has("app") && !has("appex") && !is_helper
 }
 
 /// Safari and many other applications on a Mac leave their connections to a
@@ -290,6 +295,14 @@ mod tests {
             ("/System/Applications/Mail.app/Contents/MacOS/Mail", true),
             (
                 "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+                false,
+            ),
+            (
+                "/Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtect",
+                false,
+            ),
+            (
+                "/System/Applications/Stocks.app/Contents/PlugIns/StocksWidget.appex/Contents/MacOS/StocksWidget",
                 false,
             ),
             ("/usr/bin/curl", false),
