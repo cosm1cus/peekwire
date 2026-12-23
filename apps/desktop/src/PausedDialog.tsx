@@ -164,7 +164,7 @@ function Message({ backend, paused, gone, others, onDone, onClose }: MessageProp
                 rows={10}
                 spellCheck={false}
                 value={edits.body ?? body}
-                onChange={(event) => 
+                onChange={(event) =>
                   change({ body: keepBreaks(event.target.value, edits.body ?? body, body) })
                 }
               />
