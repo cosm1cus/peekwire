@@ -3,6 +3,7 @@ import { AiDialog } from "./AiDialog";
 import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Summary, Trust, Waiting } from "./api";
 import { AndroidDialog } from "./AndroidDialog";
 import { ApprovalDialog } from "./ApprovalDialog";
+import { CaptureDialog } from "./CaptureDialog";
 import { previousLike } from "./compare";
 import { CompareDialog } from "./CompareDialog";
 import { Composer } from "./Composer";
@@ -29,13 +30,13 @@ export interface Actions {
 }
 
 type Open =
-  | { dialog: "settings" | "ai" | "save" | "phones" | "android" }
+  | { dialog: "settings" | "ai" | "save" | "phones" | "android" | "capture" }
   | { dialog: "compose"; from: number | null }
   | { dialog: "rules"; edit: Rule | null }
   | { dialog: "paused"; first: number }
   | { dialog: "compare"; ids: [number, number] };
 
-const NOTHING: Waiting = { paused: [], approvals: [], strangers: [], rules: 0 };
+const NOTHING: Waiting = { paused: [], approvals: [], strangers: [], rules: 0, capturing: false };
 /** Longer answers are cut before they go into a rule. */
 const MAX_LOCAL = 4 * 1024 * 1024;
 
@@ -175,12 +176,14 @@ export function App({ backend }: { backend: Backend }) {
   const [approval] = waiting.approvals;
   const [firstPaused] = waiting.paused;
   const stranger = waiting.strangers.find(({ address }) => !ignored.includes(address));
+  const capture = () => setOpen({ dialog: "capture" });
   const programs: Item[] = [
     ...(status?.browsers ?? []).map(({ id, name }): Item => [
       name,
       () => void run(() => backend.openBrowser(id)),
     ]),
     ["Terminal", () => void run(() => backend.openTerminal())],
+    ...(status?.captureSupported ? [["Running programs…", capture] as Item] : []),
     ["Android emulator…", () => setOpen({ dialog: "android" })],
     ...(status?.shells ?? []).map((shell): Item => [
       `Copy a line for ${shell === "powerShell" ? "PowerShell" : "bash or zsh"}`,
@@ -226,6 +229,8 @@ export function App({ backend }: { backend: Backend }) {
         onCompose={() => setOpen({ dialog: "compose", from: null })}
         onPhones={phones}
         programs={programs}
+        capturing={waiting.capturing}
+        onCapture={capture}
         onAi={() => setOpen({ dialog: "ai" })}
       />
       {(notice ?? status?.error) && (
@@ -347,6 +352,9 @@ export function App({ backend }: { backend: Backend }) {
       )}
       {open?.dialog === "phones" && (
         <PhonesDialog backend={backend} actions={actions} onClose={close} />
+      )}
+      {open?.dialog === "capture" && (
+        <CaptureDialog backend={backend} trust={trust} onClose={close} />
       )}
       {open?.dialog === "android" && (
         <AndroidDialog backend={backend} onClose={close} />

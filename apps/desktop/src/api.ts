@@ -252,6 +252,8 @@ export interface Waiting {
   strangers: Device[];
   /** Another number means that the rules changed. */
   rules: number;
+  /** The capture of programs is on. */
+  capturing: boolean;
 }
 
 export interface ServerEvent {
@@ -348,6 +350,7 @@ export interface Status {
   upstream: string | null;
   systemProxy: boolean;
   systemProxySupported: boolean;
+  captureSupported: boolean;
   certificatePath: string;
   /** What can be started through the proxy. */
   browsers: Browser[];
@@ -357,6 +360,22 @@ export interface Status {
 export interface Browser {
   id: string;
   name: string;
+}
+
+export interface Program {
+  /** Of its file, such as `Discord.exe`. */
+  name: string;
+  /** It is connected to other computers. */
+  online: boolean;
+}
+
+/** Programs that go through PeekWire although they were not told to. */
+export interface Capture {
+  on: boolean;
+  /** Why it ended by itself. */
+  problem: string | null;
+  chosen: string[];
+  running: Program[];
 }
 
 export interface AndroidDevice {
@@ -402,6 +421,10 @@ export interface Backend {
   openTerminal(): Promise<void>;
   /** Copy a line that does the same for an open terminal. */
   copyTerminalLine(shell: Shell): Promise<void>;
+  capture(): Promise<Capture>;
+  /** Windows asks for permission, so this may take minutes. */
+  setCapture(on: boolean): Promise<void>;
+  setCaptured(programs: string[]): Promise<void>;
   android(): Promise<Android>;
   chooseAndroidSdk(): Promise<void>;
   /** Start and connect a device. May take minutes. */
@@ -476,6 +499,9 @@ const tauri: Backend = {
   openBrowser: (id) => invoke("open_browser", { id }),
   openTerminal: () => invoke("open_terminal"),
   copyTerminalLine: (shell) => invoke("copy_terminal_line", { shell }),
+  capture: () => invoke("capture"),
+  setCapture: (on) => invoke("set_capture", { on }),
+  setCaptured: (programs) => invoke("set_captured", { programs }),
   android: () => invoke("android"),
   chooseAndroidSdk: () => invoke("choose_android_sdk"),
   openAndroid: (name) => invoke("open_android", { name }),

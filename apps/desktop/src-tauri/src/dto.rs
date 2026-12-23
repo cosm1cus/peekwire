@@ -296,6 +296,8 @@ pub struct WaitingDto {
     pub strangers: Vec<DeviceDto>,
     /// Changes together with the rules, which AI clients can do, too.
     pub rules: u64,
+    /// The capture of programs is on.
+    pub capturing: bool,
 }
 
 /// A message at a breakpoint, without its content.

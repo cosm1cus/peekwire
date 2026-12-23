@@ -1,18 +1,30 @@
 [package]
 name = "peekwire-capture"
-description = "Hands the connections of one Windows program to PeekWire, even if it ignores a proxy"
+description = "Hands the connections of chosen Windows programs to PeekWire"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
+getrandom = "0.4"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+if-addrs = "0.16"
 ipstack = "1"
 netstat2 = "0.11"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 wintun = "0.5"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

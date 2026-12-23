@@ -142,7 +142,8 @@ pub enum Event {
         own: bool,
         /// How it introduced itself, if it is an app inside an emulator whose
         /// connections are redirected: the emulator and the user id of the app,
-        /// such as `emulator-5554/10143`.
+        /// such as `emulator-5554/10143`. Or a captured program of this
+        /// computer, such as `program/1234` with its process id.
         guest: Option<String>,
     },
     Request {

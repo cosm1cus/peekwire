@@ -3798,10 +3798,14 @@ dependencies = [
 name = "peekwire-capture"
 version = "0.5.0"
 dependencies = [
+ "getrandom 0.4.4",
+ "if-addrs",
  "ipstack",
  "netstat2",
  "sysinfo",
+ "tempfile",
  "tokio",
+ "windows-sys 0.101.0",
  "wintun",
 ]
 
@@ -3839,6 +3843,7 @@ dependencies = [
 name = "peekwire-desktop"
 version = "0.5.0"
 dependencies = [
+ "peekwire-capture",
  "peekwire-core",
  "peekwire-engine",
  "peekwire-mcp",
@@ -3962,6 +3967,7 @@ dependencies = [
 name = "peekwire-session"
 version = "0.5.0"
 dependencies = [
+ "peekwire-capture",
  "peekwire-core",
  "peekwire-engine",
  "peekwire-mcp",

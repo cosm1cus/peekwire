@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
+    env,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::mpsc::Receiver,
@@ -8,6 +9,7 @@ use std::{
 };
 
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, iterate_sockets_info};
+use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,28 +70,99 @@ fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr
         }
     }
 
-    let pids: Vec<Pid> = owners.values().map(|pid| Pid::from_u32(*pid)).collect();
+    let pids: Vec<u32> = owners.values().copied().collect();
+    let processes = find_processes(&pids);
+    owners
+        .into_iter()
+        .filter_map(|(addr, pid)| Some((addr, processes.get(&pid)?.clone())))
+        .collect()
+}
+
+/// Those of these processes that still run, by their ids.
+pub fn find_processes(pids: &[u32]) -> HashMap<u32, Process> {
     let Ok(mut system) = System::new() else {
         return HashMap::new();
     };
+    let pids: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&pids),
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
-    owners
-        .into_iter()
-        .filter_map(|(addr, pid)| {
-            let process = system.process(Pid::from_u32(pid))?;
+    pids.into_iter()
+        .filter_map(|pid| {
+            let process = system.process(pid)?;
             let path = process.exe().map(Path::to_owned);
             let name = path
                 .as_deref()
                 .and_then(app_name)
                 .or_else(|| app_name(Path::new(process.name())))
                 .unwrap_or_else(|| process.name().to_string_lossy().into_owned());
-            Some((addr, Process { pid, name, path }))
+            let pid = pid.as_u32();
+            Some((pid, Process { pid, name, path }))
         })
         .collect()
+}
+
+/// A program that runs, maybe as several processes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Program {
+    /// Of its file, such as `Discord.exe`.
+    pub name: String,
+    /// It is connected to other computers.
+    pub online: bool,
+}
+
+/// Programs that the user may want to look into, those that are online first.
+/// Without PeekWire and the parts of Windows.
+pub fn running_programs() -> Vec<Program> {
+    let Ok(mut system) = System::new() else {
+        return vec![];
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let online = online_processes();
+    let windows = env::var_os("SystemRoot").map(PathBuf::from);
+    let me = env::current_exe().ok();
+    let mut programs: BTreeMap<String, Program> = BTreeMap::new();
+    for (pid, process) in system.processes() {
+        // Others belong to the system or to another user.
+        let Some(path) = process.exe() else { continue };
+        if windows.as_deref().is_some_and(|dir| path.starts_with(dir))
+            || me.as_deref() == Some(path)
+        {
+            continue;
+        }
+        let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+            continue;
+        };
+        let program = programs.entry(name.to_lowercase()).or_insert(Program {
+            name: name.into_owned(),
+            online: false,
+        });
+        program.online |= online.contains(&pid.as_u32());
+    }
+    let mut programs: Vec<_> = programs.into_values().collect();
+    programs.sort_by_key(|program| !program.online);
+    programs
+}
+
+fn online_processes() -> HashSet<u32> {
+    let families = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
+    let Ok(sockets) = iterate_sockets_info(families, ProtocolFlags::TCP) else {
+        return HashSet::new();
+    };
+    let sockets = sockets.flatten().filter(|socket| {
+        let ProtocolSocketInfo::Tcp(tcp) = &socket.protocol_socket_info else {
+            return false;
+        };
+        let remote = tcp.remote_addr.to_canonical();
+        !remote.is_loopback() && !remote.is_unspecified()
+    });
+    sockets.flat_map(|socket| socket.associated_pids).collect()
 }
 
 /// The name people know: that of the outermost macOS bundle, else of the file.
@@ -146,6 +219,7 @@ mod tests {
         let process = &found[&addr];
         assert_eq!(process.pid, std::process::id());
         assert_eq!(process.path, std::env::current_exe().ok());
+        assert_eq!(find_processes(&[process.pid])[&process.pid], *process);
 
         let (sender, new_clients) = mpsc::channel();
         sender.send((7, addr)).unwrap();
@@ -155,5 +229,16 @@ mod tests {
             named.push((id, process));
         });
         assert_eq!(named, [(7, process.clone())]);
+    }
+
+    #[test]
+    fn running_programs_are_listed_once() {
+        let programs = running_programs();
+        let names: HashSet<_> = programs.iter().map(|one| one.name.to_lowercase()).collect();
+        assert_eq!(names.len(), programs.len());
+        assert!(programs.is_sorted_by_key(|program| !program.online));
+        let me = env::current_exe().unwrap();
+        let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(!names.contains(&me));
     }
 }

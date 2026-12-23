@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use peekwire_capture::{HELPER_ARG, run_helper};
 use peekwire_session::{GUARD_ARG, Session};
 use tauri::{App, Manager, RunEvent, WebviewWindowBuilder};
 
@@ -44,7 +45,12 @@ fn open_window(app: &App) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == GUARD_ARG) {
+    let first = args.next();
+    if first.as_ref().is_some_and(|arg| arg == HELPER_ARG) {
+        let args: Vec<_> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+        return run_helper(&args);
+    }
+    if first.is_some_and(|arg| arg == GUARD_ARG) {
         let restored = args.next().map(PathBuf::from).map(|dir| {
             // Whatever goes wrong here is tried again at the next start.
             peekwire_platform::run_guard(&dir)
@@ -102,6 +108,9 @@ fn main() -> ExitCode {
             commands::open_browser,
             commands::open_terminal,
             commands::copy_terminal_line,
+            commands::capture,
+            commands::set_capture,
+            commands::set_captured,
             commands::android,
             commands::choose_android_sdk,
             commands::open_android,
@@ -150,6 +159,7 @@ fn main() -> ExitCode {
                 if let RunEvent::Exit = event {
                     let session = app.state::<Arc<Session>>();
                     let _ = session.set_system_proxy(false);
+                    let _ = session.set_capture(false);
                     session.disconnect_android();
                 }
             });

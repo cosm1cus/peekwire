@@ -11,6 +11,7 @@ import {
   prettyJson,
   size,
 } from "./format";
+import { sameProgram, toProgram } from "./programs";
 import { addressOf, changeTo, describe, likeResponse, newAction, newRule, placeFor } from "./rules";
 import { Traffic } from "./traffic";
 
@@ -279,4 +280,12 @@ test("the previous request like this one is found", () => {
   const rows = [at(5, "/x?n=5"), at(3, "/x"), at(4, "/y"), at(2, "/x"), at(1, "/x"), at(6, "/x", { method: "POST" })];
   expect(previousLike(rows[0]!, rows)?.id).toBe(3);
   expect(previousLike(rows[4]!, rows)).toBeUndefined();
+});
+
+test("programs are found by a name or a path", () => {
+  expect(toProgram(' "C:\\Games\\My Game.EXE" ')).toBe("My Game.EXE");
+  expect(toProgram("curl")).toBe("curl.exe");
+  expect(toProgram("curl.com.exe")).toBe("curl.com.exe");
+  for (const text of ["", "  ", "C:\\Games\\", "a\tb", "*.exe"]) expect(toProgram(text)).toBeNull();
+  expect(sameProgram("Discord.exe", "DISCORD.EXE")).toBe(true);
 });

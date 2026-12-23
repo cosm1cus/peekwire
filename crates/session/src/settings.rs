@@ -31,6 +31,8 @@ pub struct Settings {
     pub schemas: Vec<PathBuf>,
     /// Where the Android SDK is, if not in one of the usual places.
     pub android_sdk: Option<PathBuf>,
+    /// Programs to capture, by the names of their files.
+    pub captured: Vec<String>,
 }
 
 /// Another proxy to go through. Its password is kept in a file of its own.
@@ -139,6 +141,7 @@ impl Default for Settings {
             certificates: Vec::new(),
             schemas: Vec::new(),
             android_sdk: None,
+            captured: Vec::new(),
         }
     }
 }
@@ -205,6 +208,7 @@ mod tests {
             }],
             schemas: vec!["protos".into()],
             android_sdk: Some("sdk".into()),
+            captured: vec!["Discord.exe".into()],
             ..Settings::default()
         };
         settings.save(dir.path()).unwrap();

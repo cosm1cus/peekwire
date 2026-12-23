@@ -3,6 +3,7 @@
 //! both built on this.
 
 pub mod android;
+pub mod captured;
 mod network;
 pub mod settings;
 pub mod traffic;
@@ -25,15 +26,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use peekwire_capture::{Capture, GUEST_PREFIX};
 use peekwire_core::RuleSet;
 use peekwire_engine::{
-    CertAuthority, ClientIdentities, Devices, Event, HostList, ProxyConfig, ProxyHandle, Recorder,
-    Rejection, Rejections, RuleBook, Rules, Sender, Upstream, start,
+    CertAuthority, ClientId, ClientIdentities, Devices, Event, HostList, ProxyConfig, ProxyHandle,
+    Recorder, Rejection, Rejections, RuleBook, Rules, Sender, Upstream, start,
 };
 use peekwire_mcp::{Access, Action, Approvals, ProxyState, Server};
 use peekwire_platform::{
-    Guard, Launcher, SystemProxy, Trust, load_or_create_ca, load_or_create_token, name_clients,
-    replace_token, trust,
+    Guard, Launcher, Process, SystemProxy, Trust, load_or_create_ca, load_or_create_token,
+    name_clients, replace_token, trust,
 };
 use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{ClientInfo, Store};
@@ -48,10 +50,6 @@ const MAX_ACTIONS: usize = 500;
 /// Of the file with all calls. One older file is kept beside it.
 const MAX_LOG: u64 = 5 * 1024 * 1024;
 const LOG_FILE: &str = "ai-log.jsonl";
-
-/// Before the name of a program of this computer whose connections were
-/// redirected to us, unlike those of an app in an emulator.
-const PROGRAM: &str = "program/";
 
 /// Everything that lives as long as the window: the proxy, what it recorded,
 /// and the state of the operating system around it.
@@ -83,6 +81,9 @@ pub struct Session {
     android_apps: Mutex<HashMap<String, HashMap<u32, String>>>,
     /// Held while a device is asked for them.
     asking_android: Mutex<()>,
+    capture: Mutex<Option<Capture>>,
+    /// Held while the user is asked for permission.
+    starting_capture: Mutex<()>,
     /// Whether changes are kept for the next start.
     is_kept: bool,
     inner: Mutex<Inner>,
@@ -169,6 +170,8 @@ impl Session {
             android: Mutex::default(),
             android_apps: Mutex::default(),
             asking_android: Mutex::default(),
+            capture: Mutex::default(),
+            starting_capture: Mutex::default(),
             is_kept,
             inner: Mutex::new(Inner {
                 settings,
@@ -246,29 +249,26 @@ impl Session {
             {
                 let session = session.upgrade();
                 let (store, rejections) = (store.clone(), rejections.clone());
-                let set_name = move |name: String| {
-                    rejections.name_client(client, name.clone());
-                    let info = ClientInfo {
-                        name,
-                        pid: 0,
-                        path: None,
-                    };
-                    store.set_client(client, info);
+                let found = move |process| set_process(&store, &rejections, client, process);
+                let named = |name| Process {
+                    pid: 0,
+                    name,
+                    path: None,
                 };
                 let name = session
                     .as_ref()
                     .and_then(|session| session.device_name(addr.ip()));
                 match (name, guest.clone(), session) {
-                    (Some(name), ..) => set_name(name),
-                    (_, Some(guest), _) if guest.starts_with(PROGRAM) => {
-                        set_name(guest[PROGRAM.len()..].to_owned());
+                    (Some(name), ..) => found(named(name)),
+                    (_, Some(guest), _) if guest.starts_with(GUEST_PREFIX) => {
+                        thread::spawn(move || captured::find_process(&guest).map(found));
                     }
                     (_, Some(guest), Some(session)) => {
                         // Asking the emulator takes a moment.
                         match session.known_android_app(&guest) {
-                            Some(name) => set_name(name),
+                            Some(name) => found(named(name)),
                             None => drop(thread::spawn(move || {
-                                set_name(session.find_android_app(&guest));
+                                found(named(session.find_android_app(&guest)));
                             })),
                         }
                     }
@@ -288,13 +288,7 @@ impl Session {
             // Ends when the proxy, and with it the sender, is gone.
             thread::spawn(move || {
                 name_clients(&new_clients, addr, |client, process| {
-                    rejections.name_client(client, process.name.clone());
-                    let info = ClientInfo {
-                        name: process.name,
-                        pid: process.pid,
-                        path: process.path,
-                    };
-                    store.set_client(client, info);
+                    set_process(&store, &rejections, client, process);
                 });
             });
         }
@@ -330,6 +324,7 @@ impl Session {
             self.set_system_proxy(started.is_ok())?;
         }
         started?;
+        self.update_capture()?;
         self.save()
     }
 
@@ -520,6 +515,16 @@ impl Session {
         drop(inner);
         self.system_proxy.enable(addr).map_err(|e| e.to_string())
     }
+}
+
+fn set_process(store: &Store, rejections: &Rejections, client: ClientId, process: Process) {
+    rejections.name_client(client, process.name.clone());
+    let info = ClientInfo {
+        name: process.name,
+        pid: process.pid,
+        path: process.path,
+    };
+    store.set_client(client, info);
 }
 
 fn append(dir: &Path, action: &Action) -> std::io::Result<()> {

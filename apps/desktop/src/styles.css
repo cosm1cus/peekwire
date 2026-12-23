@@ -242,6 +242,11 @@ dialog.composer textarea { max-height: 30vh; }
 .entries { max-height: 150px; overflow-y: auto; }
 .entries li { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .entries span { flex: 1; overflow-wrap: anywhere; }
+.find { display: flex; gap: 8px; margin: 12px 0 6px; }
+.find input { flex: 1; min-width: 0; }
+.entries.running { max-height: 240px; }
+.running .check { flex: 1; margin: 0; }
+.running small { display: inline; color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .chips button { font: 11px var(--mono); padding: 2px 7px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .connect-modes { padding: 0; }

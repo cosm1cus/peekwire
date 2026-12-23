@@ -2,8 +2,8 @@
 
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket},
-    sync::Arc,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
     time::Duration,
 };
 
@@ -15,7 +15,12 @@ use tokio::{
     time::timeout,
 };
 
-use crate::owner;
+use super::{
+    adapter::MTU,
+    network::Network,
+    owner::{self, Owner},
+};
+use crate::{GUEST_PREFIX, Wanted};
 
 /// The number of our own way to connect, which names the program.
 const GUEST: u8 = 0x80;
@@ -24,43 +29,25 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
 const UDP_SILENCE: Duration = Duration::from_secs(60);
 const HTTPS: u16 = 443;
+const OURS: [&str; 2] = ["peekwire.exe", "peekwire-cli.exe"];
 const BUFFER: usize = 256 * 1024;
 
-/// Reserved for documentation, so these belong to nobody.
-pub const SOMEWHERE_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
-const SOMEWHERE_V6: SocketAddr = SocketAddr::new(
-    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
-    9,
-);
-
 pub struct Relay {
-    proxy: SocketAddr,
-    program: String,
-    /// How PeekWire gets to know it.
-    guest: String,
+    wanted: Arc<RwLock<Wanted>>,
     ipv4: Option<IpAddr>,
     ipv6: Option<IpAddr>,
 }
 
 impl Relay {
-    /// Call it while the network is as usual.
-    pub fn new(proxy: SocketAddr, program: &str) -> Self {
-        let ipv4 = own_address(SOMEWHERE_V4);
-        let ipv6 = own_address(SOMEWHERE_V6);
+    pub fn new(network: &Network, wanted: Arc<RwLock<Wanted>>) -> Self {
         Self {
-            proxy,
-            guest: format!("program/{}", program.trim_end_matches(".exe")),
-            program: program.to_owned(),
-            ipv4,
-            ipv6,
+            wanted,
+            ipv4: network.ipv4,
+            ipv6: network.ipv6,
         }
     }
 
-    pub fn has_ipv6(&self) -> bool {
-        self.ipv6.is_some()
-    }
-
-    pub async fn run<D>(self, device: D, mtu: u16)
+    pub async fn run<D>(self, device: D)
     where
         D: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
@@ -68,7 +55,7 @@ impl Relay {
         let mut tcp = TcpConfig::default();
         tcp.timeout = FOREVER;
         let mut config = IpStackConfig::default();
-        config.mtu_unchecked(mtu).udp_timeout(UDP_SILENCE);
+        config.mtu_unchecked(MTU).udp_timeout(UDP_SILENCE);
         config.with_tcp_config(tcp);
         let mut stack = IpStack::new(config, device);
         while let Ok(stream) = stack.accept().await {
@@ -88,28 +75,36 @@ impl Relay {
         }
     }
 
-    async fn is_wanted(&self, client: SocketAddr, protocol: ProtocolFlags) -> bool {
-        let owner = tokio::task::spawn_blocking(move || owner::find(client, protocol)).await;
-        matches!(owner, Ok(Some(name)) if name.eq_ignore_ascii_case(&self.program))
+    /// The program behind this connection, if it was chosen, and where
+    /// PeekWire listens.
+    async fn find(&self, client: SocketAddr, protocol: ProtocolFlags) -> Option<(Owner, u16)> {
+        if self.wanted().programs.is_empty() {
+            return None;
+        }
+        let owner = tokio::task::spawn_blocking(move || owner::find(client, protocol));
+        let owner = owner.await.ok()??;
+        let wanted = self.wanted();
+        is_wanted(&wanted.programs, &owner.name).then_some((owner, wanted.port))
+    }
+
+    fn wanted(&self) -> RwLockReadGuard<'_, Wanted> {
+        self.wanted.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn tcp<S>(&self, mut app: S, client: SocketAddr, server: SocketAddr) -> io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let wanted = self.is_wanted(client, ProtocolFlags::TCP).await;
-        let through = if wanted {
-            timeout(PATIENCE, ask(self.proxy, server, &self.guest))
-                .await
-                .ok()
-        } else {
-            None
+        let through = match self.find(client, ProtocolFlags::TCP).await {
+            Some((owner, port)) => {
+                let proxy = (Ipv4Addr::LOCALHOST, port).into();
+                timeout(PATIENCE, ask(proxy, server, owner.pid)).await.ok()
+            }
+            None => None,
         };
         let mut other = match through {
-            Some(Ok(stream)) => {
-                println!("{} to {server} goes through PeekWire", self.program);
-                stream
-            }
+            Some(Ok(stream)) => stream,
+            // PeekWire may be starting again. The program should not suffer.
             _ => self.connect(server).await?,
         };
         other.set_nodelay(true)?;
@@ -122,7 +117,7 @@ impl Relay {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         // Without HTTP/3, programs use what PeekWire can read.
-        if server.port() == HTTPS && self.is_wanted(client, ProtocolFlags::UDP).await {
+        if server.port() == HTTPS && self.find(client, ProtocolFlags::UDP).await.is_some() {
             return Ok(());
         }
         let socket = UdpSocket::bind((self.source(server)?, 0)).await?;
@@ -166,20 +161,15 @@ impl Relay {
     }
 }
 
-/// The address that connections to this server begin at. Sends nothing.
-pub fn own_address(server: SocketAddr) -> Option<IpAddr> {
-    let any: IpAddr = if server.is_ipv4() {
-        Ipv4Addr::UNSPECIFIED.into()
-    } else {
-        Ipv6Addr::UNSPECIFIED.into()
-    };
-    let socket = StdUdpSocket::bind((any, 0)).ok()?;
-    socket.connect(server).ok()?;
-    Some(socket.local_addr().ok()?.ip())
+/// PeekWire itself is never captured: its connections would come back to it.
+fn is_wanted(programs: &[String], name: &str) -> bool {
+    let is = |other: &str| name.eq_ignore_ascii_case(other);
+    !OURS.iter().any(|ours| is(ours)) && programs.iter().any(|program| is(program))
 }
 
 /// Ask PeekWire for a connection to this server.
-async fn ask(proxy: SocketAddr, server: SocketAddr, guest: &str) -> io::Result<TcpStream> {
+async fn ask(proxy: SocketAddr, server: SocketAddr, pid: u32) -> io::Result<TcpStream> {
+    let guest = format!("{GUEST_PREFIX}{pid}");
     let mut stream = TcpStream::connect(proxy).await?;
     stream.write_all(&[5, 1, GUEST]).await?;
     expect(&mut stream, &[5, GUEST]).await?;
@@ -209,5 +199,50 @@ async fn expect(stream: &mut TcpStream, wanted: &[u8]) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other("PeekWire refused"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn peekwire_is_never_captured() {
+        let programs = ["Discord.exe", "peekwire.exe"].map(str::to_owned);
+        assert!(is_wanted(&programs, "discord.EXE"));
+        assert!(!is_wanted(&programs, "PeekWire.exe"));
+        assert!(!is_wanted(&programs, "curl.exe"));
+    }
+
+    #[tokio::test]
+    async fn peekwire_is_asked_for_a_server() {
+        for (server, address) in [
+            ("1.2.3.4:443", &[1, 1, 2, 3, 4][..]),
+            (
+                "[2001:db8::7]:443",
+                &[4, 0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7][..],
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = listener.local_addr().unwrap();
+            let length = address.len();
+            let peekwire = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                expect(&mut stream, &[5, 1, GUEST]).await.unwrap();
+                stream.write_all(&[5, GUEST]).await.unwrap();
+                expect(&mut stream, b"\x0aprogram/42\x05\x01\x00")
+                    .await
+                    .unwrap();
+                let mut target = vec![0; length + 2];
+                stream.read_exact(&mut target).await.unwrap();
+                let answer = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+                stream.write_all(&answer).await.unwrap();
+                target
+            });
+            ask(proxy, server.parse().unwrap(), 42).await.unwrap();
+            assert_eq!(peekwire.await.unwrap(), [address, &[1, 187]].concat());
+        }
     }
 }

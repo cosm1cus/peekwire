@@ -35,6 +35,9 @@ interface Props {
   onPhones(): void;
   /** Programs to start, and what starts them. */
   programs: Item[];
+  /** Running programs are captured. */
+  capturing: boolean;
+  onCapture(): void;
 }
 
 export function Toolbar(props: Props) {
@@ -95,6 +98,16 @@ export function Toolbar(props: Props) {
         {trust === "untrusted" && (
           <button className="warn" onClick={props.onSettings}>
             Certificate not trusted
+          </button>
+        )}
+        {props.capturing && (
+          <button
+            className="ai on"
+            title="Chosen programs go through PeekWire"
+            onClick={props.onCapture}
+          >
+            <i aria-hidden="true" />
+            Programs
           </button>
         )}
         <button

@@ -3,7 +3,7 @@
 // `?empty` starts as on the first day.
 
 import type {
-  Android, Approval, Backend, BodyInfo, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
+  Android, Approval, Backend, BodyInfo, Capture, Connections, Device, FlowDetail, Message, Paused, Rules, Special, Status, Summary, Trust,
 } from "./api";
 import { newAction, newRule } from "./rules";
 
@@ -136,7 +136,7 @@ export function demo(params: URLSearchParams): Backend {
     version: "0.0.0-demo", address: "127.0.0.1:9090", error: null, port: 9090, paused: false,
     bypass: [], rejected: empty ? [] : [{ host: "claude.example", app: "Claude.exe" }],
     ai: { enabled: false, port: 9091, hosts: [], url: null, token: null, error: null },
-    network: false, upstream: null, systemProxy: !empty, systemProxySupported: true,
+    network: false, upstream: null, systemProxy: !empty, systemProxySupported: true, captureSupported: true,
     certificatePath: "C:\\Users\\you\\AppData\\Roaming\\PeekWire\\ca.pem",
     browsers: [{ id: "chrome", name: "Chrome" }, { id: "firefox", name: "Firefox" }],
     shells: ["powerShell", "posix"],
@@ -184,6 +184,12 @@ export function demo(params: URLSearchParams): Backend {
   const find = (id: number) => flows.find((flow) => flow.id === id);
   const info = (bytes: number): BodyInfo =>
     ({ size: bytes, kept: bytes, partial: false, state: "complete", evicted: false });
+  const capture: Capture = {
+    on: false, problem: null, chosen: empty ? [] : ["Game.exe", "Discord.exe"],
+    running: ["chrome", "Discord", "Spotify", "Telegram", "Code", "explorer++", "OneDrive"].map((name, i) => ({
+      name: `${name}.exe`, online: i < 4,
+    })),
+  };
   const android: Android = {
     sdk: params.has("no-sdk") ? null : "C:\\Android\\Sdk",
     devices: empty ? [] : [
@@ -275,6 +281,12 @@ export function demo(params: URLSearchParams): Backend {
     openBrowser: () => after(() => {}, 300),
     openTerminal: () => after(() => {}, 300),
     copyTerminalLine: () => navigator.clipboard.writeText(". '/peekwire.sh'"),
+    capture: async () => structuredClone(capture),
+    setCapture: (on) => after(() => {
+      if (on && params.has("refuse")) throw "Windows did not get your permission";
+      capture.on = on;
+    }, 800),
+    setCaptured: (programs) => after(() => { capture.chosen = programs; }),
     android: async () => structuredClone(android),
     chooseAndroidSdk: () => after(() => { android.sdk = "D:\\Android\\Sdk"; }),
     openAndroid: (name) => after(() => {
@@ -384,7 +396,7 @@ export function demo(params: URLSearchParams): Backend {
       revision++;
     }),
     choosePath: async (folder) => (folder ? "C:\\mocks" : "C:\\mocks\\cart.json"),
-    waiting: async () => structuredClone({
+    waiting: async () => structuredClone({ capturing: capture.on,
       paused, approvals, rules: revision, strangers: devices.filter((one) => !one.allowed),
     }),
     pausedMessage: async (id) => ({

@@ -10,6 +10,7 @@ use peekwire_protocols::{Part, View, look, protobuf::Detail};
 use peekwire_session::{
     Session,
     android::AndroidState,
+    captured::CaptureState,
     settings::{AiSettings, RejectedHost, ReverseSettings, UpstreamSettings},
     traffic::{Opened, Saving},
 };
@@ -160,6 +161,7 @@ pub struct Status {
     upstream: Option<String>,
     system_proxy: bool,
     system_proxy_supported: bool,
+    capture_supported: bool,
     certificate_path: String,
     /// What can be started through the proxy.
     browsers: Vec<Browser>,
@@ -214,6 +216,7 @@ pub async fn status(app: App<'_>) -> Result<Status, String> {
                 .map(|upstream| format!("{}:{}", upstream.host, upstream.port)),
             system_proxy: app.is_system_proxy(),
             system_proxy_supported: SystemProxy::is_supported(),
+            capture_supported: Session::CAN_CAPTURE,
             certificate_path: app.dir.join("ca.pem").display().to_string(),
             browsers: platform::browsers(),
             shells: SHELLS,
@@ -268,6 +271,22 @@ pub async fn open_terminal(app: App<'_>) -> Result<(), String> {
         app.launcher()?.open_terminal().map_err(|e| e.to_string())
     })
     .await
+}
+
+/// Programs that go through the proxy although they were not told to.
+#[tauri::command]
+pub async fn capture(app: App<'_>) -> Result<CaptureState, String> {
+    blocking(&app, |app| Ok(app.capture())).await
+}
+
+#[tauri::command]
+pub async fn set_capture(app: App<'_>, on: bool) -> Result<(), String> {
+    blocking(&app, move |app| app.set_capture(on)).await
+}
+
+#[tauri::command]
+pub async fn set_captured(app: App<'_>, programs: Vec<String>) -> Result<(), String> {
+    blocking(&app, move |app| app.set_captured(programs)).await
 }
 
 #[tauri::command]
@@ -601,6 +620,7 @@ pub fn waiting(app: App) -> WaitingDto {
             strangers.map(Into::into).collect()
         },
         rules: app.rules.revision(),
+        capturing: app.is_capturing(),
     }
 }
 
