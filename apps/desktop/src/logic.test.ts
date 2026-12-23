@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { Changes, FlowDetail, Summary } from "./api";
+import { differs, previousLike, requestPairs, sideBySide } from "./compare";
 import { compile, EMPTY_QUERY, pathOf, type Query } from "./filter";
 import {
   duration,
@@ -254,4 +255,28 @@ test("rules are described in a few words", () => {
   expect(describe(newRule({ kind: "mapLocal", status: 404, headers: [], body: { file: "a" } }))).toBe(
     "404 from a",
   );
+});
+
+test("headers are compared without regard to order and case", () => {
+  const pairs = sideBySide(
+    [["Accept", "a"], ["Set-Cookie", "1"], ["set-cookie", "2"], ["Old", "x"]],
+    [["set-cookie", "1"], ["accept", "a"], ["Set-Cookie", "3"], ["New", "y"]],
+    true,
+  );
+  expect(pairs.filter(differs)).toEqual([
+    { name: "set-cookie", first: "2", second: "3" },
+    { name: "Old", first: "x", second: null },
+    { name: "New", first: null, second: "y" },
+  ]);
+  const detail = (url: string) =>
+    ({ ...flow(1, { url }), requestVersion: "", requestHeaders: [] }) as unknown as FlowDetail;
+  const found = requestPairs(detail("https://a.b/c?x=1&y=2"), detail("https://a.b/c?y=2&x=3"));
+  expect(found.filter(differs)).toEqual([{ name: "?x", first: "1", second: "3" }]);
+});
+
+test("the previous request like this one is found", () => {
+  const at = (id: number, path: string, change = {}) => flow(id, { url: `https://a.b${path}`, ...change });
+  const rows = [at(5, "/x?n=5"), at(3, "/x"), at(4, "/y"), at(2, "/x"), at(1, "/x"), at(6, "/x", { method: "POST" })];
+  expect(previousLike(rows[0]!, rows)?.id).toBe(3);
+  expect(previousLike(rows[4]!, rows)).toBeUndefined();
 });

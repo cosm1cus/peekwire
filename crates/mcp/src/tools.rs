@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::{
     approval::Approvals,
+    compare::compare,
     explain::{explain, same_place},
     filter::{Filter, contains_text, failed},
     seen::{Messages, Seen},
@@ -42,7 +43,7 @@ const POLL: Duration = Duration::from_millis(150);
 const MAX_LOGGED: usize = 300;
 
 const INSTRUCTIONS: &str = "PeekWire records the HTTP(S), gRPC and WebSocket traffic of this computer and of phones connected to it, and can change it with rules.\n\
-Start with find_requests, often with status \"failed\", then use explain_failure or get_request with an id. \
+Start with find_requests, often with status \"failed\", then use explain_failure or get_request with an id. compare_requests shows what differs from one that worked. \
 To watch something happen, call wait_for_request while the user or a program triggers it.\n\
 save_rule, delete_rule, resume_request and send_request change something, so PeekWire first asks the user in its window. Say what you are about to do and why before you call them. If the user refuses, do not try another way.\n\
 Only hosts that the user allowed are visible, and credentials appear as HIDDEN. If something is missing, ask the user to allow the host in PeekWire under AI access.\n\
@@ -132,6 +133,13 @@ struct Find {
 struct ById {
     /// The id from find_requests or wait_for_request.
     id: u64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct Compare {
+    /// The id from find_requests or wait_for_request.
+    first_id: u64,
+    second_id: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -304,6 +312,18 @@ impl Tools {
     async fn get_request(&self, Parameters(ById { id }): Parameters<ById>) -> Reply {
         self.blocking(move |access| reply(&detail(&flow(&access, id)?)))
             .await
+    }
+
+    #[tool(
+        description = "Compare two requests with their responses, such as one that worked and one that failed. Lists only what differs: query, headers, and the values in the bodies.",
+        annotations(title = "Compare requests", read_only_hint = true)
+    )]
+    async fn compare_requests(&self, Parameters(ids): Parameters<Compare>) -> Reply {
+        self.blocking(move |access| {
+            let first = flow(&access, ids.first_id)?;
+            reply(&compare(&first, &flow(&access, ids.second_id)?))
+        })
+        .await
     }
 
     #[tool(

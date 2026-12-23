@@ -29,6 +29,7 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 - Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
   `op:` looks at the GraphQL operation.
 - Shows content as formatted JSON, highlighted text, an image or hex.
+- Compares two requests side by side: addresses, headers and bodies.
 - Sends a request again, as it was or edited, and copies it as a cURL command.
 - Opens what Charles saved as `.chlz` or in its JSON format, `.chlsj`.
 - Saves and opens sessions and HAR files. Tokens, cookies and passwords are hidden unless you choose

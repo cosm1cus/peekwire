@@ -235,7 +235,7 @@ export function demo(params: URLSearchParams): Backend {
     async body(id, request) {
       if (request) return { note: "whole", data: new TextEncoder().encode('{"made": "up"}') };
       const mime = find(id)?.mime ?? "";
-      const text = mime.includes("json") ? JSON_BODY
+      const text = mime.includes("json") ? JSON_BODY.replace(/\d(?=[,}\]\s])/, String(id % 10))
         : mime.includes("svg") ? SVG
         : mime.includes("css") ? ":root {\n  --brand: #0b6e4f;\n}\n/* made up */\n"
         : 'export const answer = 42;\nconsole.log("made up", answer);\n';

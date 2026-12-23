@@ -7,6 +7,7 @@
 
 mod act;
 mod approval;
+mod compare;
 mod explain;
 mod filter;
 mod seen;

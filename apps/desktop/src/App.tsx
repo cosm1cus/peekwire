@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AiDialog } from "./AiDialog";
-import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Trust, Waiting } from "./api";
+import type { Backend, FlowDetail, Rule, Rules, RuleKind, Status, Summary, Trust, Waiting } from "./api";
 import { ApprovalDialog } from "./ApprovalDialog";
+import { previousLike } from "./compare";
+import { CompareDialog } from "./CompareDialog";
 import { Composer } from "./Composer";
 import { Detail } from "./Detail";
 import { EMPTY_QUERY } from "./filter";
@@ -29,7 +31,8 @@ type Open =
   | { dialog: "settings" | "ai" | "save" | "phones" }
   | { dialog: "compose"; from: number | null }
   | { dialog: "rules"; edit: Rule | null }
-  | { dialog: "paused"; first: number };
+  | { dialog: "paused"; first: number }
+  | { dialog: "compare"; ids: [number, number] };
 
 const NOTHING: Waiting = { paused: [], approvals: [], strangers: [], rules: 0 };
 /** Longer answers are cut before they go into a rule. */
@@ -42,6 +45,8 @@ export function App({ backend }: { backend: Backend }) {
   const [trust, setTrust] = useState<Trust | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
+  /** Waits for a second one to be compared with. */
+  const [comparing, setComparing] = useState<Summary | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [rules, setRules] = useState<Rules | null>(null);
@@ -125,6 +130,7 @@ export function App({ backend }: { backend: Backend }) {
         filterInput.current?.select();
       } else if (event.key === "Escape" && !event.defaultPrevented) {
         setSelected(null);
+        setComparing(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -140,6 +146,13 @@ export function App({ backend }: { backend: Backend }) {
     traffic.reveal(id);
     setSelected(id);
   };
+
+  const compare = (a: number, b: number) => {
+    if (a === b) return;
+    setComparing(null);
+    setOpen({ dialog: "compare", ids: a < b ? [a, b] : [b, a] });
+  };
+  const previous = flow && previousLike(flow, view.rows);
 
   const settings = () => setOpen({ dialog: "settings" });
   const editRule = (edit: Rule | null) => setOpen({ dialog: "rules", edit });
@@ -246,6 +259,14 @@ export function App({ backend }: { backend: Backend }) {
           <button onClick={() => setIgnored([...ignored, stranger.address])}>Ignore</button>
         </div>
       )}
+      {comparing && (
+        <div className="waiting" role="status">
+          <span>
+            Click the request to compare with {comparing.method} {comparing.url}
+          </span>
+          <button onClick={() => setComparing(null)}>Cancel</button>
+        </div>
+      )}
       {firstPaused && (
         <div className="waiting" role="status">
           <span>
@@ -281,6 +302,7 @@ export function App({ backend }: { backend: Backend }) {
               view={view}
               selected={selected}
               onSelect={setSelected}
+              onPick={comparing ? (id) => compare(comparing.id, id) : undefined}
               onSort={(sort) => traffic.setSort(sort)}
               onReset={() => traffic.setQuery(EMPTY_QUERY)}
             />
@@ -299,6 +321,8 @@ export function App({ backend }: { backend: Backend }) {
                 onRun={(work) => void run(work)}
                 onRepeat={() => void run(async () => show(await backend.repeat(flow.id)))}
                 onEdit={() => setOpen({ dialog: "compose", from: flow.id })}
+                onComparePrevious={previous && (() => compare(previous.id, flow.id))}
+                onCompare={() => setComparing(flow)}
                 onRule={(detail, kind) => void ruleFor(detail, kind)}
                 onReview={() => {
                   const paused = waiting.paused.find((p) => p.flow === flow.id);
@@ -354,6 +378,9 @@ export function App({ backend }: { backend: Backend }) {
           edit={open.edit}
           onClose={close}
         />
+      )}
+      {open?.dialog === "compare" && (
+        <CompareDialog backend={backend} ids={open.ids} onClose={close} />
       )}
       {open?.dialog === "paused" && (
         <PausedDialog

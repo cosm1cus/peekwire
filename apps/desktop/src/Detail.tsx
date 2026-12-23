@@ -18,6 +18,9 @@ interface Props {
   onRun(work: () => Promise<void>): void;
   onRepeat(): void;
   onEdit(): void;
+  /** With the last one that went to the same place, if there is one. */
+  onComparePrevious: (() => void) | undefined;
+  onCompare(): void;
   /** Begin a rule about this request. */
   onRule(detail: FlowDetail, kind: RuleKind): void;
   /** Look at it while it waits at a breakpoint. */
@@ -67,6 +70,13 @@ export function Detail(props: Props) {
             <button onClick={props.onEdit} title="Change the request and send it">
               Edit
             </button>
+            <Menu
+              label="Compare"
+              items={[
+                props.onComparePrevious && ["With the previous one like it", props.onComparePrevious],
+                ["With another…", props.onCompare],
+              ]}
+            />
           </>
         )}
         {flow.paused && (

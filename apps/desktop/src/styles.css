@@ -315,6 +315,26 @@ select {
 .details { max-height: 46vh; overflow: auto; }
 dialog footer .menu > [role="menu"] { top: auto; bottom: calc(100% + 4px); }
 
+/* Comparing */
+dialog.compare[open] { width: min(1200px, 96vw); height: 90vh; display: flex; flex-direction: column; }
+.compare .heads { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 8px; }
+.compare .heads > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.compare .heads small { display: block; color: var(--muted); }
+.compare .tabs { padding: 4px 0; }
+.compare .tabs .check { margin: 0; }
+.compare .pairs { flex: 0 1 auto; max-height: 45%; padding: 4px 0; }
+.compare .pairs table { table-layout: fixed; }
+.compare .pairs th { width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.compare .pairs td { vertical-align: top; padding-right: 12px; }
+.compare .pairs i, .compare .same { color: var(--muted); }
+.compare .differs td { background: var(--chosen); }
+.compare .merge { overflow: auto; border-top: 1px solid var(--line); }
+.compare .merge .cm-editor { height: auto; }
+.compare .cm-collapsedLines { background: var(--raised); color: var(--muted); }
+.compare .cm-merge-a .cm-changedLine, .compare .cm-merge-b .cm-changedLine { background: var(--chosen); }
+.compare .cm-merge-a .cm-changedText { background: light-dark(#f3b9b1, #7a3229); }
+.compare .cm-merge-b .cm-changedText { background: light-dark(#a9dcc3, #1f6245); }
+
 /* Menus */
 .menu { position: relative; }
 .menu > [role="menu"] {

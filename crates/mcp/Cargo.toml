@@ -19,6 +19,7 @@ peekwire-store = { path = "../store" }
 rmcp = { version = "3", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+similar = "3"
 subtle = "2"
 tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
 

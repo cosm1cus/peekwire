@@ -5,6 +5,7 @@
 - `peekwire-cli`: PeekWire without a window. Runs a command with the same rules as in the window,
   lists and saves its requests, and can fail a build if one failed. Also keeps a proxy with MCP open,
   and shows and converts session and HAR files.
+- Compare two requests side by side. AI clients can do it, too.
 - Open sessions of Charles: `.chlz` and `.chlsj`.
 - Start a browser or a terminal that goes through PeekWire, while the rest of the computer stays as
   it is. Neither the system proxy nor a trusted certificate is needed, except for Firefox on Windows

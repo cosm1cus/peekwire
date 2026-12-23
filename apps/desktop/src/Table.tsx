@@ -23,11 +23,13 @@ interface Props {
   view: View;
   selected: number | null;
   onSelect(id: number): void;
+  /** What a click or Enter does instead of selecting. */
+  onPick: ((id: number) => void) | undefined;
   onSort(sort: Sort): void;
   onReset(): void;
 }
 
-export function Table({ view, selected, onSelect, onSort, onReset }: Props) {
+export function Table({ view, selected, onSelect, onPick, onSort, onReset }: Props) {
   const { rows, sort } = view;
   const scroller = useRef<HTMLDivElement>(null);
   /** New rows are followed while the end is in view, until one is chosen. */
@@ -57,6 +59,7 @@ export function Table({ view, selected, onSelect, onSort, onReset }: Props) {
   }, [selected, rows, show]);
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && onPick && selected !== null) onPick(selected);
     const page = Math.floor((scroller.current?.clientHeight ?? 0) / ROW_HEIGHT) - 1;
     const steps: Record<string, number> = {
       ArrowUp: -1,
@@ -128,7 +131,7 @@ export function Table({ view, selected, onSelect, onSort, onReset }: Props) {
                   flow={flow}
                   top={index * ROW_HEIGHT}
                   selected={flow.id === selected}
-                  onSelect={onSelect}
+                  onSelect={onPick ?? onSelect}
                 />
               )
             );

@@ -6,7 +6,7 @@ interface Props {
   label: string;
   title?: string;
   /** `false` leaves an item out. */
-  items: (Item | false)[];
+  items: (Item | false | undefined)[];
 }
 
 /** A button that opens a short list of actions. */

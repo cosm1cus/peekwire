@@ -8,7 +8,7 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
@@ -276,6 +276,16 @@ try {
   await until("the edited request", async () => (await text(".detail-head")).startsWith("201"));
   check("the edited request succeeds", seen.at(-1)[2] === '{"quantity":2}', seen.at(-1)[2]);
 
+  await click("Compare", ".detail-head");
+  await click("With the previous", ".detail-head");
+  const compared = await until("the comparison", async () => {
+    const shown = await text("dialog.compare");
+    return shown.includes("422") && shown.includes("must be an integer") && shown;
+  });
+  check("the comparison shows both answers", compared.includes("201"), compared);
+  await picture("compare");
+  await click("Close", "dialog.compare");
+
   if (flags.includes("--ci")) {
     await click("Copy", ".detail-head");
     await click("cURL command for", ".detail-head");
@@ -384,6 +394,14 @@ try {
   await click("Save", ".rules");
   await until("the closed dialog", async () => !(await run(`Boolean(document.querySelector("dialog"))`)));
   check("the rule answers", (await products("mapped")) === '{"items":"mapped"}');
+  // Built by the tests, but not by everything that starts this script.
+  const cli = join(dirname(app), "peekwire-cli.exe");
+  if (existsSync(cli)) {
+    const url = `http://127.0.0.1:${ORIGIN}/api/products?cli`;
+    const args = ["--data-dir", data, "run", "--", "curl.exe", "-sS", "--noproxy", "", url];
+    const { stdout, stderr } = spawnSync(cli, args, { timeout: 20_000 });
+    check("the same rule answers without the window", stdout.toString() === '{"items":"mapped"}', `${stdout}${stderr}`);
+  }
   await choose("/api/products?mapped");
   await until("the applied rule", async () => (await text(".by-rules")).includes("Map Local"));
 

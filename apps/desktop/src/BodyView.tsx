@@ -208,26 +208,31 @@ const LANGUAGES: [RegExp, () => Extension][] = [
 /** Highlighting a longer text would take too long. */
 const MAX_HIGHLIGHTED = 1_000_000;
 
+/** To read a text, not to change it. */
+export function viewer(text: string, mime: string, label: string): Extension[] {
+  const language = LANGUAGES.find(([type]) => type.test(mime))?.[1];
+  return [
+    EditorState.readOnly.of(true),
+    EditorView.contentAttributes.of({ "aria-label": label, tabindex: "0" }),
+    EditorView.editable.of(false),
+    EditorView.lineWrapping,
+    lineNumbers(),
+    search({ top: true }),
+    keymap.of(searchKeymap),
+    syntaxHighlighting(highlight),
+    language && text.length <= MAX_HIGHLIGHTED ? language() : [],
+  ];
+}
+
 export function Code({ text, mime }: { text: string; mime: string }) {
   const parent = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!parent.current) return;
-    const language = LANGUAGES.find(([type]) => type.test(mime))?.[1];
     const view = new EditorView({
       parent: parent.current,
       state: EditorState.create({
         doc: text,
-        extensions: [
-          EditorState.readOnly.of(true),
-          EditorView.contentAttributes.of({ "aria-label": "Content", tabindex: "0" }),
-          EditorView.editable.of(false),
-          EditorView.lineWrapping,
-          lineNumbers(),
-          search({ top: true }),
-          keymap.of(searchKeymap),
-          syntaxHighlighting(highlight),
-          language && text.length <= MAX_HIGHLIGHTED ? language() : [],
-        ],
+        extensions: viewer(text, mime, "Content"),
       }),
     });
     return () => view.destroy();

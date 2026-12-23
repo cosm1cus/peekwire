@@ -239,6 +239,7 @@ async fn tools_say_whether_they_change_something() {
         names(true),
         [
             "await_approval",
+            "compare_requests",
             "explain_failure",
             "find_requests",
             "get_request",
@@ -262,6 +263,53 @@ async fn tools_say_whether_they_change_something() {
             "{tool}"
         );
     }
+}
+
+#[tokio::test]
+async fn two_requests_are_compared() {
+    let fixture = Fixture::new(&["a.example"]).await;
+    let url = "https://a.example/items";
+    let token = |value| [("authorization", value), ("accept", "x")];
+    let body = r#"{"items": [{"id": 1, "price": 5}], "password": "s3cr3t-one"}"#;
+    fixture.exchange(
+        1,
+        &format!("{url}?p=1&q=2"),
+        &token("Bearer s3cr3t-a"),
+        200,
+        body,
+    );
+    let body = r#"{"items": [{"id": 1, "price": 7}], "password": "s3cr3t-two"}"#;
+    fixture.exchange(
+        2,
+        &format!("{url}?q=2&p=3"),
+        &token("Bearer s3cr3t-b"),
+        200,
+        body,
+    );
+    let text = [("content-type", "text/plain")];
+    fixture.exchange(3, url, &text, 500, "one\ntwo\nthree\n");
+    fixture.exchange(4, url, &text, 500, "one\n2\nthree\n");
+    fixture.exchange(5, "https://b.example/", &[], 200, "");
+    let compare = async |first: u64, second: u64| {
+        let ids = json!({"first_id": first, "second_id": second});
+        fixture.try_tool("compare_requests", ids).await.0
+    };
+
+    let found = compare(1, 2).await;
+    assert!(!found.contains("s3cr3t"), "{found}");
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["request"], json!({"query": {"p": ["1", "3"]}}));
+    let changes = json!({"body": {"changes": {"/items/0/price": [5, 7]}}});
+    assert_eq!(found["response"], changes);
+    let found = compare(3, 4).await;
+    assert!(found.contains("-two") && found.contains("+2"), "{found}");
+    let found: Value = serde_json::from_str(&compare(3, 3).await).unwrap();
+    assert_eq!(
+        (&found["request"], &found["response"]),
+        (&json!("the same"), &json!("the same"))
+    );
+    // The user did not choose this host.
+    assert!(!compare(1, 5).await.contains("b.example"));
 }
 
 #[tokio::test]
