@@ -76,7 +76,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Build the app
         run: cargo build --locked -p peekwire-desktop --features tauri/custom-protocol
       - name: Open the app and send a request through it

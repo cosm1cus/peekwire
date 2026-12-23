@@ -53,7 +53,8 @@ with an unusual option: it lets them accept the certificate of PeekWire and no o
 
 In the terminal, `curl`, Git, Python, Node.js 24, Deno, Cargo, pip, npm and most other tools work
 without settings. For a terminal that is already open, copy the line from the same menu. Java and
-PowerShell's own web commands only accept a certificate that the system trusts.
+PowerShell's own web commands only accept a certificate that the system trusts. The Python that comes
+with macOS ignores the setting for certificates: use another one, such as from Homebrew.
 
 ## Phones
 

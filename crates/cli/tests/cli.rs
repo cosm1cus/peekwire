@@ -116,7 +116,8 @@ fn failures_can_fail_a_build() {
     assert_eq!((code, err.trim()), (1, "peekwire-cli: failed requests: 1"));
     // The code of the command itself comes first.
     let (code, ..) = place.run(&["run", "--fail-on-error", "--", CURL, "-sSf", bad]);
-    assert_eq!(code, 22);
+    // Some versions of curl, such as the one of macOS, say 56 here.
+    assert!([22, 56].contains(&code), "{code}");
 }
 
 #[test]

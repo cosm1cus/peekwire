@@ -3,10 +3,11 @@
 //! it. A rule answers in place of a server, so no network is needed.
 
 use std::{
+    fs::File,
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use peekwire_core::{Action, Answer, LocalBody, Matcher, Rule, RuleSet};
@@ -99,11 +100,13 @@ async fn command_line_tools_accept_the_variables() {
         let text = String::from_utf8_lossy(&output.stdout);
         let errors = String::from_utf8_lossy(&output.stderr);
         // Windows has a program in place of Python that only opens the shop.
+        // The Python of Apple has a LibreSSL that does not read any variables.
         // Node learned to read these variables in version 24.
         if tool.starts_with("python")
             && !output.status.success()
             && text.is_empty()
             && !errors.contains("Traceback")
+            || tool.starts_with("python") && uses_libressl(tool).await
             || tool == "node" && errors.contains("ENOTFOUND")
         {
             continue;
@@ -112,6 +115,13 @@ async fn command_line_tools_accept_the_variables() {
         tried += 1;
     }
     assert!(tried > 0);
+}
+
+async fn uses_libressl(python: &str) -> bool {
+    let mut command = Command::new(python);
+    command.args(["-c", "import ssl; print(ssl.OPENSSL_VERSION)"]);
+    let output = run(command).await.unwrap();
+    String::from_utf8_lossy(&output.stdout).starts_with("LibreSSL")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -153,10 +163,13 @@ async fn browsers_accept_the_certificate() {
             "firefox" => vec!["--headless"],
             _ => vec!["--headless=new", "--no-sandbox", "--disable-gpu"],
         });
+        let log = around.dir.path().join(browser.id);
+        let started = Instant::now();
         let mut child = command
             .arg(&address)
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let mut status = None;
@@ -171,8 +184,13 @@ async fn browsers_accept_the_certificate() {
         }
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(status, Some(200), "{}", browser.name);
-        println!("{} works", browser.name);
+        if status != Some(200) {
+            let flows = around.store.changes(0, 10_000).flows;
+            let seen: Vec<_> = flows.iter().map(|flow| (&flow.url, flow.status)).collect();
+            let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+            panic!("{}: {status:?}\n{seen:#?}\n{said}", browser.name);
+        }
+        println!("{} works after {:?}", browser.name, started.elapsed());
     }
 }
 
