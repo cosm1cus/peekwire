@@ -49,11 +49,9 @@ pub fn name_clients<T>(
 /// Find the local processes that own the client ends of these connections to
 /// `proxy`. Connections from other devices, or already closed, are left out.
 fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr, Process> {
-    let families = if proxy.is_ipv4() {
-        AddressFamilyFlags::IPV4
-    } else {
-        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6
-    };
+    // Programs may use one socket for both, as those in Java and .NET do. It is
+    // in the list of IPv6, whatever it is connected to.
+    let families = AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6;
     let Ok(sockets) = iterate_sockets_info(families, ProtocolFlags::TCP) else {
         return HashMap::new();
     };
@@ -62,12 +60,17 @@ fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr
         let ProtocolSocketInfo::Tcp(tcp) = &socket.protocol_socket_info else {
             continue;
         };
-        let local = SocketAddr::new(tcp.local_addr, tcp.local_port);
-        if tcp.remote_port == proxy.port() && clients.contains(&local) {
-            // Of processes sharing a socket, the first is the one that made it.
-            if let Some(pid) = socket.associated_pids.iter().min() {
-                owners.insert(local, *pid);
-            }
+        if tcp.remote_port != proxy.port() {
+            continue;
+        }
+        let local = tcp.local_addr.to_canonical();
+        let is_local =
+            |addr: &&SocketAddr| addr.port() == tcp.local_port && addr.ip().to_canonical() == local;
+        // Of processes sharing a socket, the first is the one that made it.
+        if let Some(client) = clients.iter().find(is_local)
+            && let Some(pid) = socket.associated_pids.iter().min()
+        {
+            owners.insert(*client, *pid);
         }
     }
 
@@ -332,6 +335,18 @@ mod tests {
             named.push((id, process));
         });
         assert_eq!(named, [(7, process.clone())]);
+    }
+
+    /// Windows only allows this for sockets that were prepared for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_for_both_kinds_of_addresses_leads_to_this_process() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(("::ffff:127.0.0.1", proxy.port())).unwrap();
+        let (_accepted, addr) = listener.accept().unwrap();
+        assert!(addr.is_ipv4());
+        assert_eq!(find_clients(&[addr], proxy)[&addr].pid, std::process::id());
     }
 
     #[test]
