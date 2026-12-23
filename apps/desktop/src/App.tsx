@@ -376,6 +376,8 @@ export function App({ backend }: { backend: Backend }) {
     });
 
   const [approval] = waiting.approvals;
+  /** One that waits longer must not hide those that came after it. */
+  const undecided = waiting.approvals.find(({ id }) => id > putOff);
   const [firstPaused] = waiting.paused;
   const stranger = waiting.strangers.find(({ address }) => !ignored.includes(address));
   const capture = () => setOpen({ dialog: "capture" });
@@ -467,6 +469,7 @@ export function App({ backend }: { backend: Backend }) {
         <div className="waiting" role="status">
           <span>
             <b>{approval.client}</b> asks for permission: {approval.title}
+            {waiting.approvals.length > 1 && ` · ${waiting.approvals.length - 1} more`}
           </span>
           <button onClick={() => setPutOff(approval.id - 1)}>Decide</button>
         </div>
@@ -723,13 +726,13 @@ export function App({ backend }: { backend: Backend }) {
         />
       )}
       {/* Never on top of what the user is doing. */}
-      {approval && approval.id > putOff && open === null && (
+      {undecided && open === null && (
         <ApprovalDialog
-          key={approval.id}
+          key={undecided.id}
           backend={backend}
-          approval={approval}
-          onDecided={() => setPutOff(approval.id)}
-          onClose={() => setPutOff((last) => Math.max(last, approval.id))}
+          approval={undecided}
+          onDecided={() => setPutOff(undecided.id)}
+          onClose={() => setPutOff((last) => Math.max(last, undecided.id))}
         />
       )}
     </div>
