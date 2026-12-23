@@ -126,6 +126,12 @@ jobs:
           New-Item -Path $key -Force | Out-Null
           Set-ItemProperty -Path $key -Name peekwire.exe -Value '--remote-debugging-port=9333'
           node .github/window.mjs target/debug/peekwire.exe smoke/walk --ci
+      - name: Capture a running program
+        if: matrix.os == 'windows-latest'
+        timeout-minutes: 5
+        run: |
+          cargo test -p peekwire-capture -- --ignored
+          node .github/capture.mjs target/debug/peekwire.exe smoke/capture --ci
       - name: 100,000 rows in WebKitGTK
         if: matrix.os == 'ubuntu-latest'
         env:
