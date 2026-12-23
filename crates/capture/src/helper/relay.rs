@@ -11,7 +11,7 @@ use ipstack::{IpStack, IpStackConfig, IpStackStream, TcpConfig};
 use netstat2::ProtocolFlags;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional_with_sizes},
-    net::{TcpSocket, TcpStream, UdpSocket},
+    net::{TcpSocket, TcpStream},
     time::timeout,
 };
 
@@ -19,6 +19,7 @@ use super::{
     adapter::MTU,
     network::Network,
     owner::{self, Owner},
+    udp::Sockets,
 };
 use crate::{GUEST_PREFIX, Wanted};
 
@@ -31,11 +32,14 @@ const UDP_SILENCE: Duration = Duration::from_secs(60);
 const HTTPS: u16 = 443;
 const OURS: [&str; 2] = ["peekwire.exe", "peekwire-cli.exe"];
 const BUFFER: usize = 256 * 1024;
+/// Of the packets of UDP, over IPv4 and over IPv6.
+const UDP_HEADERS: [usize; 2] = [28, 48];
 
 pub struct Relay {
     wanted: Arc<RwLock<Wanted>>,
     ipv4: Option<IpAddr>,
     ipv6: Option<IpAddr>,
+    sockets: Sockets,
 }
 
 impl Relay {
@@ -44,6 +48,7 @@ impl Relay {
             wanted,
             ipv4: network.ipv4,
             ipv6: network.ipv6,
+            sockets: Sockets::default(),
         }
     }
 
@@ -120,20 +125,22 @@ impl Relay {
         if server.port() == HTTPS && self.find(client, ProtocolFlags::UDP).await.is_some() {
             return Ok(());
         }
-        let socket = UdpSocket::bind((self.source(server)?, 0)).await?;
-        socket.connect(server).await?;
-        let (mut up, mut down) = (vec![0; 65536], vec![0; 65536]);
+        let mut flow = self.sockets.flow(client, self.source(server)?, server)?;
+        let mut up = vec![0; 65536];
+        let largest = usize::from(MTU) - UDP_HEADERS[usize::from(server.is_ipv6())];
         loop {
             tokio::select! {
                 length = app.read(&mut up) => match length? {
                     0 => return Ok(()),
                     // Windows also tells here that an earlier one was refused.
-                    length => { let _ = socket.send(&up[..length]).await; }
+                    length => { let _ = flow.send(&up[..length]).await; }
                 },
-                length = timeout(UDP_SILENCE, socket.recv(&mut down)) => match length {
-                    Ok(Ok(length)) => app.write_all(&down[..length]).await?,
-                    Ok(Err(_)) => {}
-                    Err(_) => return Ok(()),
+                answer = timeout(UDP_SILENCE, flow.receive()) => match answer {
+                    Ok(Some(answer)) if answer.len() <= largest => app.write_all(&answer).await?,
+                    // It would arrive in pieces that mean something else. Losing
+                    // it is something that programs can deal with.
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => return Ok(()),
                 },
             }
         }
@@ -204,7 +211,7 @@ async fn expect(stream: &mut TcpStream, wanted: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, UdpSocket};
 
     use super::*;
 
@@ -214,6 +221,46 @@ mod tests {
         assert!(is_wanted(&programs, "discord.EXE"));
         assert!(!is_wanted(&programs, "PeekWire.exe"));
         assert!(!is_wanted(&programs, "curl.exe"));
+    }
+
+    /// Or calls and games could not find a direct way to each other.
+    #[tokio::test]
+    async fn servers_see_one_port_for_one_socket() {
+        let relay = Arc::new(Relay {
+            wanted: Arc::default(),
+            ipv4: Some(Ipv4Addr::LOCALHOST.into()),
+            ipv6: None,
+            sockets: Sockets::default(),
+        });
+        let client = "10.213.77.1:5000".parse().unwrap();
+        let mut seen = vec![];
+        let mut open = vec![];
+        for _ in 0..2 {
+            let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let address = server.local_addr().unwrap();
+            let (mut app, stack) = tokio::io::duplex(65536);
+            let relay = relay.clone();
+            tokio::spawn(async move { relay.udp(stack, client, address).await });
+            app.write_all(b"hello").await.unwrap();
+            let mut buffer = [0; 100];
+            let (length, from) = server.recv_from(&mut buffer).await.unwrap();
+            assert_eq!(&buffer[..length], b"hello");
+            seen.push(from);
+            open.push((app, server));
+        }
+        assert_eq!(seen[0], seen[1]);
+
+        let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        stranger.send_to(b"stranger", seen[0]).await.unwrap();
+        // Each program gets the answers of its own server, and those whole.
+        for (number, (app, server)) in open.iter_mut().enumerate() {
+            server.send_to(&[7; 2000], seen[0]).await.unwrap();
+            let answer = format!("answer {number}");
+            server.send_to(answer.as_bytes(), seen[0]).await.unwrap();
+            let mut buffer = [0; 100];
+            let length = timeout(PATIENCE, app.read(&mut buffer)).await.unwrap();
+            assert_eq!(&buffer[..length.unwrap()], answer.as_bytes());
+        }
     }
 
     #[tokio::test]

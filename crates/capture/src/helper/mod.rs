@@ -4,6 +4,7 @@ mod adapter;
 mod network;
 mod owner;
 mod relay;
+mod udp;
 
 use std::{
     env,
