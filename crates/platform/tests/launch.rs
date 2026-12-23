@@ -149,9 +149,10 @@ async fn an_open_terminal_accepts_the_line() {
     assert!(text.contains(ANSWER), "{text}{errors}");
 }
 
-/// PowerShell also ends a text at the apostrophe that many names are written with.
+/// PowerShell also ends a text at the apostrophe that many names are written with,
+/// and curl does not find its files if Windows has another alphabet.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_typographic_apostrophe_does_not_break_the_line() {
+async fn names_in_other_alphabets_are_no_problem() {
     let around = Around::new().await;
     let mut launcher = around.launcher();
     launcher.dir = around.dir.path().join("Дем\u{2019}ян");
@@ -161,11 +162,15 @@ async fn a_typographic_apostrophe_does_not_break_the_line() {
         ("sh", Shell::Posix, "-c")
     };
     let mut command = Command::new(name);
-    command.args([option, &launcher.line_for(shell).unwrap()]);
+    let line = launcher.line_for(shell).unwrap();
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let line = format!("{line}; {curl} -sS https://name.peekwire.test/");
+    command.args([option, &line]);
     let output = run(command).await.unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("goes through PeekWire at"), "{errors}");
+    assert!(text.contains(ANSWER), "{text}{errors}");
 }
 
 /// Every browser on this computer, without a window.

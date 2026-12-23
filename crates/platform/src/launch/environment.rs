@@ -16,6 +16,8 @@ impl Launcher<'_> {
     pub fn environment(&self) -> Result<Vec<(&'static str, String)>, PlatformError> {
         let dir = self.dir.join("terminal");
         fs::create_dir_all(&dir)?;
+        #[cfg(windows)]
+        let dir = short(dir);
         let ours = dir.join("peekwire-ca.pem");
         write(&ours, self.cert_pem)?;
         // Most tools can only replace their list. Hosts that are not decrypted
@@ -103,6 +105,29 @@ fn usual_certificates() -> String {
     let found = rustls_native_certs::load_native_certs().certs;
     let pem = |cert: &CertificateDer| to_pem("CERTIFICATE", cert);
     found.iter().map(pem).collect()
+}
+
+/// Some programs, such as curl, cannot open paths with letters that are missing in
+/// the old character set of this Windows. Folders have a short name without them,
+/// unless the disk does not keep those.
+#[cfg(windows)]
+fn short(path: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    if path.as_os_str().is_ascii() {
+        return path;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = [0; 1024];
+    // SAFETY: the path ends with a zero, and the length is that of the buffer.
+    #[allow(unsafe_code)]
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), short.as_mut_ptr(), short.len() as u32) };
+    match short.get(..length as usize) {
+        Some(short) if !short.is_empty() => std::ffi::OsString::from_wide(short).into(),
+        _ => path,
+    }
 }
 
 fn text(path: &Path) -> String {
