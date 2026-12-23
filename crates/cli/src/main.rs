@@ -13,8 +13,8 @@ use std::{
 };
 
 use clap::Parser;
-use peekwire_core::{Action, RuleSet};
-use peekwire_engine::{RuleBook, Rules};
+use peekwire_core::{Action, Compiled, RuleSet};
+use peekwire_engine::{HostList, RuleBook, Rules};
 use peekwire_session::{
     Headless, Session,
     settings::AiSettings,
@@ -60,7 +60,7 @@ async fn start(cli: Cli) -> Result<ExitCode, Failure> {
             fail_on_error,
             command,
         } => {
-            let wanted = headless(&dir, &traffic, 0, false)?;
+            let wanted = headless(&dir, &traffic, 0, &[])?;
             run(dir, wanted, &traffic, fail_on_error, &command).await
         }
         Command::Serve {
@@ -70,7 +70,10 @@ async fn start(cli: Cli) -> Result<ExitCode, Failure> {
             ai_host,
             ai_port,
         } => {
-            let mut wanted = headless(&dir, &traffic, port, !ai_host.is_empty())?;
+            // An AI client can only continue what the person here allows.
+            let is_person = ask::is_person_here();
+            let can_continue = if is_person { &ai_host[..] } else { &[] };
+            let mut wanted = headless(&dir, &traffic, port, can_continue)?;
             wanted.reverse = reverse;
             wanted.ai = AiSettings {
                 enabled: !ai_host.is_empty(),
@@ -93,12 +96,13 @@ async fn start(cli: Cli) -> Result<ExitCode, Failure> {
     }
 }
 
-/// What the options ask for. Fails before anything is started.
+/// What the options ask for. Breakpoints only stay for the hosts in
+/// `can_continue`. Fails before anything is started.
 fn headless(
     dir: &Path,
     traffic: &Traffic,
     port: u16,
-    can_continue: bool,
+    can_continue: &[String],
 ) -> Result<Headless, Failure> {
     if let Some(path) = &traffic.save {
         format_of(path)?;
@@ -108,14 +112,8 @@ fn headless(
         Some(file) => load_rules(file)?,
         None => load_rules_of_app(dir)?,
     };
-    let stops = |action: &Action| matches!(action, Action::Breakpoint { .. });
-    let stopping = rules.rules.iter_mut();
-    let stopping = stopping.filter(|rule| rule.enabled && stops(&rule.action));
-    if !can_continue {
-        let count = stopping.map(|rule| rule.enabled = false).count();
-        if count > 0 && rules.enabled {
-            eprintln!("peekwire-cli: breakpoints are left out, because nobody could continue");
-        }
+    if leave_out_breakpoints(&mut rules, can_continue) && rules.enabled {
+        eprintln!("peekwire-cli: breakpoints are left out, because nobody could continue");
     }
     Ok(Headless {
         port,
@@ -124,6 +122,26 @@ fn headless(
         reverse: Vec::new(),
         ai: AiSettings::default(),
     })
+}
+
+/// Switch off breakpoints that could stop requests to other hosts than these.
+/// Returns whether there were any.
+fn leave_out_breakpoints(rules: &mut RuleSet, hosts: &[String]) -> bool {
+    let list = HostList::default();
+    list.set(hosts.iter().cloned());
+    let mut found = false;
+    for rule in rules.rules.iter_mut().filter(|rule| rule.enabled) {
+        if !matches!(rule.action, Action::Breakpoint { .. }) {
+            continue;
+        }
+        let compiled = Compiled::new(rule.clone());
+        let host = compiled.as_ref().ok().and_then(Compiled::host);
+        if !list.contains(host.unwrap_or("*")) {
+            rule.enabled = false;
+            found = true;
+        }
+    }
+    found
 }
 
 fn load_rules_of_app(dir: &Path) -> Result<RuleSet, Failure> {
@@ -371,4 +389,53 @@ fn check_rules(file: &Path) -> Result<ExitCode, Failure> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use peekwire_core::{Matcher, Rule};
+
+    use super::*;
+
+    #[test]
+    fn breakpoints_stay_where_they_can_be_continued() {
+        let left = |hosts: &[&str]| {
+            let rule = |(url, regex): (&str, bool)| Rule {
+                id: 1,
+                name: String::new(),
+                enabled: true,
+                matcher: Matcher {
+                    url: url.into(),
+                    regex,
+                    ..Matcher::default()
+                },
+                by_ai: false,
+                action: Action::Breakpoint {
+                    request: true,
+                    response: false,
+                },
+            };
+            let patterns = [
+                ("https://API.shop.example/x", false),
+                ("*.shop.example", false),
+                ("api.other.example", false),
+                ("shop", true),
+            ];
+            let mut set = RuleSet {
+                rules: patterns.map(rule).into(),
+                ..RuleSet::default()
+            };
+            let hosts: Vec<_> = hosts.iter().map(|host| (*host).to_owned()).collect();
+            let found = leave_out_breakpoints(&mut set, &hosts);
+            assert_eq!(found, set.rules.iter().any(|rule| !rule.enabled));
+            set.rules
+                .iter()
+                .map(|rule| rule.enabled)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left(&[]), [false; 4]);
+        assert_eq!(left(&["api.shop.example"]), [true, false, false, false]);
+        assert_eq!(left(&["*.shop.example"]), [true, true, false, false]);
+        assert_eq!(left(&["*"]), [true; 4]);
+    }
 }

@@ -38,6 +38,10 @@ pub fn print(to: &mut impl Write, row: &Summary, output: Output) -> std::io::Res
     let mut row = row.clone();
     if !output.with_secrets {
         row.url = secret::hide_url(&row.url);
+        // Servers repeat tokens in what they say about them.
+        for reason in [&mut row.error, &mut row.problem].into_iter().flatten() {
+            *reason = secret::hide_text(reason, "");
+        }
     }
     if output.json {
         return writeln!(to, "{}", serde_json::to_string(&row)?);
@@ -156,6 +160,45 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasons_do_not_reveal_tokens() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
+        let row = |error: Option<String>, problem| Summary {
+            id: 1,
+            kind: FlowKind::Http,
+            method: "POST".into(),
+            url: "https://a.example/graphql".into(),
+            host: "a.example".into(),
+            app: None,
+            status: Some(200),
+            mime: None,
+            request_size: 0,
+            response_size: 0,
+            messages: 0,
+            started: 0,
+            duration: Some(1.0),
+            error,
+            operation: None,
+            problem,
+            source: None,
+            by_rules: false,
+            paused: false,
+        };
+        let text = Some(format!("invalid token {token}"));
+        for row in [row(text.clone(), None), row(None, text)] {
+            for json in [false, true] {
+                for with_secrets in [false, true] {
+                    let mut out = Vec::new();
+                    let output = Output { json, with_secrets };
+                    print(&mut out, &row, output).unwrap();
+                    let out = String::from_utf8(out).unwrap();
+                    assert!(out.contains("invalid token"), "{out}");
+                    assert_eq!(out.contains(token), with_secrets, "{out}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn traffic_cannot_control_the_terminal() {

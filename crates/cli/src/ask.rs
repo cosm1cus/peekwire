@@ -11,10 +11,14 @@ use peekwire_session::Session;
 
 use crate::show::clean;
 
+pub fn is_person_here() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
 /// Look for questions until the process ends. Without a terminal, the answer
 /// is no.
 pub fn answer_questions(session: Arc<Session>) {
-    let is_person = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let is_person = is_person_here();
     thread::spawn(move || {
         loop {
             let waiting = session.approvals.waiting();

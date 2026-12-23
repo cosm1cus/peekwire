@@ -159,6 +159,17 @@ impl Drop for Running {
 #[test]
 fn it_serves_programs_and_ai_clients() {
     let place = Place::new();
+    let rules = place.path("data/rules.json");
+    let mut set = RuleSet::load(&rules).unwrap();
+    set.rules.push(Rule {
+        id: 3,
+        action: Action::Breakpoint {
+            request: false,
+            response: true,
+        },
+        ..set.rules[0].clone()
+    });
+    set.save(&rules).unwrap();
     let mut command = place.command(&["serve", "--port", "0", "--save", "all.har"]);
     command.args(["--ai-host", "ok.peekwire.test", "--ai-port", "0"]);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -170,6 +181,8 @@ fn it_serves_programs_and_ai_clients() {
         let (_, rest) = line.split_once(after).expect(&line);
         rest.split(' ').next().unwrap().trim().to_owned()
     };
+    // Nobody is at this terminal, so no request may wait for somebody.
+    next("breakpoints are left out");
     let proxy = next("listens on ").trim_end_matches('.').to_owned();
     let ai = next("clients use http://");
     next("Ctrl+C");
@@ -179,6 +192,10 @@ fn it_serves_programs_and_ai_clients() {
     let mut lines = BufReader::new(running.0.stdout.take().unwrap()).lines();
     let line = lines.next().unwrap().unwrap();
     assert!(line.contains("http://ok.peekwire.test/b"), "{line}");
+
+    // Some programs do not encode their addresses.
+    let raw = request.replace("/b ", "/шлях ");
+    assert!(send(&proxy, &raw).ends_with("answer 200"));
 
     let token = fs::read_to_string(place.path("data/ai-token")).unwrap();
     let ai = ai.strip_suffix("/mcp").unwrap();
@@ -197,7 +214,7 @@ fn it_serves_programs_and_ai_clients() {
     };
     let found = call("find_requests", json!({}));
     assert!(found.contains("ok.peekwire.test/b"), "{found}");
-    // Nobody is at this terminal.
+    // Nobody could allow it.
     let refused = call(
         "send_request",
         json!({"method": "GET", "url": "http://ok.peekwire.test/c"}),
