@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-23)
 
 - Android emulator: PeekWire starts it, adds its certificate to those of the system and redirects
   all connections to itself, so you see the traffic of apps made by others, even of those that
   ignore a proxy. Each app is listed by its name. Also installs `.apk` files and archives of them
-  (`.apks`, `.xapk`, `.apkm`).
+  (`.apks`, `.xapk`, `.apkm`). Needs the Android SDK. On a Mac with Apple silicon, it only sets a
+  proxy. Apps that open only if Google Play installed them do not work.
 
 ## 0.4.0 (2026-12-23)
 
