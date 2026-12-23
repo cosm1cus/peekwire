@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+peekwire-core = { path = "../core" }
 peekwire-engine = { path = "../engine" }
 peekwire-mcp = { path = "../mcp" }
 peekwire-platform = { path = "../platform" }

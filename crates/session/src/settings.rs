@@ -144,13 +144,22 @@ impl Settings {
     /// A damaged file is set aside rather than overwritten or fatal.
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
-        let Ok(text) = fs::read(&path) else {
-            return Self::default();
-        };
-        serde_json::from_slice(&text).unwrap_or_else(|_| {
-            let _ = fs::rename(&path, path.with_extension("json.damaged"));
+        Self::read(dir).unwrap_or_else(|error| {
+            if error.kind() == io::ErrorKind::InvalidData {
+                let _ = fs::rename(&path, path.with_extension("json.damaged"));
+            }
             Self::default()
         })
+    }
+
+    /// Without a file, these are the defaults. A damaged one is left alone.
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        match fs::read(dir.join(FILE)) {
+            Ok(text) => Ok(serde_json::from_slice(&text)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {

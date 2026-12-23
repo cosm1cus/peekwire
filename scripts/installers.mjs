@@ -1,4 +1,4 @@
-// Builds the installers for all systems on your own computers, at the same time.
+// Builds the installers and the command line program for all systems on your own computers, at the same time.
 //
 //   node scripts/installers.mjs [windows] [linux] [macos]
 //
@@ -61,6 +61,7 @@ async function buildHere(log) {
       copyFileSync(join(release, "bundle", file), join(out, basename(file)));
     }
   }
+  if (!(await run("node", ["scripts/pack-cli.mjs", out], { env, log }))) return false;
   return here === "windows" || (await run("bash", ["scripts/try-installers.sh"], { env, log }));
 }
 
@@ -111,7 +112,7 @@ if (systems.includes("windows") && systems.includes("linux")) {
   process.env.CARGO_BUILD_JOBS ??= String(Math.max(2, availableParallelism() >> 1));
 }
 mkdirSync(out, { recursive: true });
-const kinds = { windows: /\.exe$/, linux: /\.(deb|AppImage)$/, macos: /\.dmg$/ };
+const kinds = { windows: /\.exe$|_windows_/, linux: /\.(deb|AppImage)$|_linux_/, macos: /\.dmg$|_macos_/ };
 for (const file of readdirSync(out)) {
   if (systems.some((name) => kinds[name].test(file))) rmSync(join(out, file));
 }

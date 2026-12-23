@@ -63,6 +63,7 @@ jobs:
           find "$GITHUB_WORKSPACE/target" -path '*/release/bundle/*' -type f \
             \( -name 'PeekWire_*.exe' -o -name 'PeekWire_*.dmg' -o -name 'PeekWire_*.deb' -o -name 'PeekWire_*.AppImage' \) \
             -exec cp {} "$GITHUB_WORKSPACE/installers/" \;
+          node "$GITHUB_WORKSPACE/scripts/pack-cli.mjs" "$GITHUB_WORKSPACE/installers"
           ls -l "$GITHUB_WORKSPACE/installers"
       - name: Install and use it
         run: |

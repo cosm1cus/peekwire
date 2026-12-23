@@ -17,11 +17,11 @@ impl Launcher<'_> {
         let dir = self.dir.join("terminal");
         fs::create_dir_all(&dir)?;
         let ours = dir.join("peekwire-ca.pem");
-        fs::write(&ours, self.cert_pem)?;
+        write(&ours, self.cert_pem)?;
         // Most tools can only replace their list. Hosts that are not decrypted
         // still show certificates of the usual authorities.
         let all = dir.join("all-certificates.pem");
-        fs::write(&all, usual_certificates() + self.cert_pem)?;
+        write(&all, &(usual_certificates() + self.cert_pem))?;
 
         let proxy = format!("http://{}", self.proxy);
         let mut variables: Vec<(&'static str, String)> = Vec::new();
@@ -81,7 +81,7 @@ impl Launcher<'_> {
             .unwrap_or_default();
         let path = text(all).replace('\\', "/");
         let settings = format!("{usual}\ncacert = \"{path}\"\nssl-revoke-best-effort\n");
-        fs::write(dir.join(".curlrc"), settings)?;
+        write(&dir.join(".curlrc"), &settings)?;
         variables.push(("CURL_HOME", text(dir)));
         Ok(())
     }
@@ -107,4 +107,12 @@ fn usual_certificates() -> String {
 
 fn text(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// Started programs may be reading the file, so it is only touched if it changes.
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    if fs::read(path).is_ok_and(|old| old == text.as_bytes()) {
+        return Ok(());
+    }
+    fs::write(path, text)
 }

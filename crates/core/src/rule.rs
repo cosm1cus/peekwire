@@ -175,6 +175,22 @@ pub enum LocalBody {
 }
 
 impl Action {
+    /// As the window calls it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Allow => "Allow",
+            Self::Block => "Block",
+            Self::MapRemote { .. } => "Map Remote",
+            Self::MapLocal(_) => "Map Local",
+            Self::NoCache => "No Caching",
+            Self::Rewrite { .. } => "Rewrite",
+            Self::Script { .. } => "Script",
+            Self::Breakpoint { .. } => "Breakpoint",
+            Self::Dns { .. } => "DNS",
+            Self::Throttle { .. } => "Throttle",
+        }
+    }
+
     /// Whether requests can be answered or sent elsewhere, even if the server
     /// that the application asked for cannot be reached.
     pub fn works_without_server(&self) -> bool {
@@ -294,18 +310,7 @@ impl Compiled {
 
     /// How messages call this rule.
     pub fn label(&self) -> String {
-        let kind = match self.rule.action {
-            Action::Allow => "Allow",
-            Action::Block => "Block",
-            Action::MapRemote { .. } => "Map Remote",
-            Action::MapLocal(_) => "Map Local",
-            Action::NoCache => "No Caching",
-            Action::Rewrite { .. } => "Rewrite",
-            Action::Script { .. } => "Script",
-            Action::Breakpoint { .. } => "Breakpoint",
-            Action::Dns { .. } => "DNS",
-            Action::Throttle { .. } => "Throttle",
-        };
+        let kind = self.rule.action.name();
         match self.rule.name.trim() {
             "" => kind.to_owned(),
             name => format!("{kind} \u{201c}{name}\u{201d}"),

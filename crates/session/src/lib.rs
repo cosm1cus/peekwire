@@ -24,6 +24,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use peekwire_core::RuleSet;
 use peekwire_engine::{
     CertAuthority, ClientIdentities, Devices, Event, HostList, ProxyConfig, ProxyHandle, Recorder,
     Rejection, Rejections, RuleBook, Rules, Sender, Upstream, start,
@@ -36,7 +37,7 @@ use peekwire_platform::{
 use peekwire_protocols::CurrentSchemas;
 use peekwire_store::{ClientInfo, Store};
 
-use crate::settings::{AiSettings, RejectedHost, Settings};
+use crate::settings::{AiSettings, RejectedHost, ReverseSettings, Settings};
 
 /// Starts this program as the guard described at [`Guard`].
 pub const GUARD_ARG: &str = "--restore-proxy-after-exit";
@@ -71,7 +72,20 @@ pub struct Session {
     /// Held while the settings are written.
     saving: Mutex<()>,
     system_proxy: SystemProxy,
+    /// Whether changes are kept for the next start.
+    is_kept: bool,
     inner: Mutex<Inner>,
+}
+
+/// How to work beside the window, which may be open and own the files.
+pub struct Headless {
+    /// 0 for any that is free.
+    pub port: u16,
+    pub rules: RuleSet,
+    /// Hosts to leave encrypted, besides those in the settings.
+    pub bypass: Vec<String>,
+    pub reverse: Vec<ReverseSettings>,
+    pub ai: AiSettings,
 }
 
 struct Inner {
@@ -91,6 +105,33 @@ impl Session {
             eprintln!("cannot restore the system proxy: {error}");
         }
         let settings = Settings::load(&dir);
+        let rules = RuleBook::open(&dir, Arc::new(Rules::default()));
+        Self::new(dir, settings, rules, true)
+    }
+
+    /// Use the certificate and the connections that the user set up, and leave
+    /// everything on the disk and in the system as it is.
+    pub fn headless(dir: PathBuf, wanted: Headless) -> Result<Self, Box<dyn Error>> {
+        let settings = Settings::read(&dir);
+        let mut settings = settings
+            .map_err(|error| format!("cannot read the settings in {}: {error}", dir.display()))?;
+        settings.port = wanted.port;
+        settings.bypass.extend(wanted.bypass);
+        settings.reverse = wanted.reverse;
+        settings.ai = wanted.ai;
+        // Nobody could allow a device, or notice what is no longer decrypted.
+        settings.network = false;
+        settings.rejected.clear();
+        let rules = RuleBook::temporary(wanted.rules, Arc::new(Rules::default()));
+        Self::new(dir, settings, rules, false)
+    }
+
+    fn new(
+        dir: PathBuf,
+        settings: Settings,
+        rules: RuleBook,
+        is_kept: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let bypass = Arc::new(HostList::default());
         bypass.set(settings.bypass.clone());
         let rejections = Arc::new(Rejections::default());
@@ -100,7 +141,7 @@ impl Session {
         let session = Self {
             ca: Arc::new(load_or_create_ca(&dir)?),
             store: Arc::default(),
-            rules: Arc::new(RuleBook::open(&dir, Arc::new(Rules::default()))),
+            rules: Arc::new(rules),
             approvals: Arc::default(),
             bypass,
             rejections,
@@ -113,7 +154,8 @@ impl Session {
             trusted: AtomicBool::new(false),
             restarting: tokio::sync::Mutex::default(),
             saving: Mutex::default(),
-            system_proxy,
+            system_proxy: SystemProxy::new(&dir),
+            is_kept,
             inner: Mutex::new(Inner {
                 settings,
                 proxy: Err("not started".to_owned()),
@@ -414,6 +456,9 @@ impl Session {
     }
 
     fn save(&self) -> Result<(), String> {
+        if !self.is_kept {
+            return Ok(());
+        }
         // An older copy must not be written last.
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         self.settings()

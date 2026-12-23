@@ -14,7 +14,8 @@ const FILE: &str = "rules.json";
 ///
 /// The window, the command line and AI clients all change them through this.
 pub struct RuleBook {
-    path: PathBuf,
+    /// Where changes are kept. Without it, they are lost at the end.
+    path: Option<PathBuf>,
     /// In use by the proxy.
     active: Arc<Rules>,
     state: Mutex<State>,
@@ -35,9 +36,22 @@ struct State {
     is_locked: bool,
 }
 
+impl State {
+    fn new(set: RuleSet, active: &Rules) -> Self {
+        Self {
+            last_id: set.rules.iter().map(|rule| rule.id).max().unwrap_or(0),
+            revision: 0,
+            wrong: active.set(&set),
+            set,
+            problem: None,
+            is_locked: false,
+        }
+    }
+}
+
 impl RuleBook {
     pub fn open(dir: &Path, active: Arc<Rules>) -> Self {
-        let path = dir.join(FILE);
+        let path = Self::file(dir);
         let (mut problem, mut is_locked) = (None, false);
         let set = RuleSet::load(&path).unwrap_or_else(|error| {
             problem = Some(error.to_string());
@@ -51,17 +65,28 @@ impl RuleBook {
             RuleSet::default()
         });
         Self {
-            path,
+            path: Some(path),
             state: Mutex::new(State {
-                last_id: set.rules.iter().map(|rule| rule.id).max().unwrap_or(0),
-                revision: 0,
-                wrong: active.set(&set),
-                set,
                 problem,
                 is_locked,
+                ..State::new(set, &active)
             }),
             active,
         }
+    }
+
+    /// Use these rules, and keep changes only until the end.
+    pub fn temporary(set: RuleSet, active: Arc<Rules>) -> Self {
+        Self {
+            path: None,
+            state: Mutex::new(State::new(set, &active)),
+            active,
+        }
+    }
+
+    /// The file with the rules of the user.
+    pub fn file(dir: &Path) -> PathBuf {
+        dir.join(FILE)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -103,8 +128,10 @@ impl RuleBook {
         }
         let mut set = state.set.clone();
         let result = change(&mut set)?;
-        set.save(&self.path)
-            .map_err(|error| format!("cannot save the rules: {error}"))?;
+        if let Some(path) = &self.path {
+            set.save(path)
+                .map_err(|error| format!("cannot save the rules: {error}"))?;
+        }
         state.wrong = self.active.set(&set);
         state.set = set;
         state.problem = None;
