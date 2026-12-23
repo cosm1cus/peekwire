@@ -184,6 +184,13 @@ needs Docker and a Mac.
 The tests in `crates/platform` that change the proxy and certificates of the computer are ignored.
 CI runs them on all three systems.
 
+Start CI after the local checks pass. If one test fails only there, repeat that test, not the whole run:
+
+```sh
+gh workflow run ci.yml --ref <branch> -f os=ubuntu-latest -f times=5 \
+  -f test="-p peekwire-platform --test launch"
+```
+
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
