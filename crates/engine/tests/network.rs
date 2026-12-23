@@ -691,3 +691,45 @@ async fn hosts_are_passed_on_by_the_name_in_tls() {
     let mut tls = proxy.tls_over(socket, HOST).await;
     assert!(get(&mut tls, HOST).await.ends_with("hi"));
 }
+
+#[tokio::test]
+async fn a_reverse_port_speaks_tls_for_its_ip_address() {
+    let (origin, _heads) = plain_origin(OK).await;
+    let (proxy, addr) = reverse_proxy(format!("http://{origin}"), vec![]).await;
+    proxy.rejections.set_enabled(true);
+    let socket = TcpStream::connect(addr).await.unwrap();
+    let mut tls = proxy.tls_over(socket, "127.0.0.1").await;
+    assert!(get(&mut tls, "127.0.0.1").await.ends_with("hi"));
+
+    // It has no host that could be passed on.
+    for _ in 0..3 {
+        let socket = TcpStream::connect(addr).await.unwrap();
+        let nobody = rustls::RootCertStore::empty();
+        assert!(tls_trusting(nobody, socket, HOST).await.is_err());
+    }
+    let refused = || {
+        let events = proxy.events().into_iter();
+        let refused = events.filter(|event| matches!(event, Event::TlsFailed { .. }));
+        refused.count()
+    };
+    while refused() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // The list changes only after this.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(proxy.rejections.list(), []);
+}
+
+#[tokio::test]
+async fn a_reverse_port_does_not_lead_to_itself() {
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let proxy = TestProxy::start_with(vec![], |config| {
+        let target = format!("http://localhost:{port}");
+        config.reverse = vec![Reverse { port, target }];
+    })
+    .await;
+    assert!(proxy.handle.reverse()[0].is_err());
+}

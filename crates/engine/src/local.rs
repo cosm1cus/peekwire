@@ -26,7 +26,8 @@ const CERT_PATH: &str = "/peekwire-ca.pem";
 /// The same as a file to save. Android installs it only from its settings.
 const CERT_FILE_PATH: &str = "/peekwire-ca.crt";
 
-fn local_addr(extensions: &Extensions) -> Option<SocketAddr> {
+/// Where the application reached us.
+pub(crate) fn local_addr(extensions: &Extensions) -> Option<SocketAddr> {
     let addr = SocketInfo::ingress(extensions)?.local_addr()?;
     let addr: SocketAddr = addr.into();
     Some(SocketAddr::new(addr.ip().to_canonical(), addr.port()))

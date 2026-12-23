@@ -44,7 +44,7 @@ use crate::{
     local::LocalPageLayer,
     network_check::PassChecks,
     rejection::Rejections,
-    reverse::{RebaseLayer, Reverse},
+    reverse::{RebaseLayer, Reverse, is_endless},
     rules::Rules,
     send::{Own, OwnConnections, Sender},
     socks::{self, ServeSocks},
@@ -294,8 +294,13 @@ pub async fn start(
     };
 
     let mut reverse = Vec::new();
-    for Reverse { port, target } in config.reverse {
-        let listen = SocketAddr::new(config.listen.ip(), port);
+    for asked in &config.reverse {
+        if is_endless(asked, &config.reverse) {
+            reverse.push(Err("the server cannot be PeekWire itself".to_owned()));
+            continue;
+        }
+        let Reverse { port, target } = asked;
+        let listen = SocketAddr::new(config.listen.ip(), *port);
         let listener = TcpListener::build(weak.clone()).bind_address(listen).await;
         let addr = match &listener {
             Ok(listener) => listener.local_addr().map_err(|e| e.to_string()),

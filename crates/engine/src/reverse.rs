@@ -14,6 +14,7 @@ use rama::{
 use crate::{
     capture::Intercepted,
     devices::{Devices, Peer},
+    upstream::is_this_computer,
 };
 
 /// A port that stands in for a server, for applications that cannot use a
@@ -39,6 +40,24 @@ impl Reverse {
         }
         Ok(())
     }
+}
+
+/// Whether requests to this port would come back to it, or to others that do,
+/// and never leave.
+pub(crate) fn is_endless(reverse: &Reverse, all: &[Reverse]) -> bool {
+    let next = |from: &Reverse| {
+        let target = Url::parse(from.target.trim())?;
+        let is_here = is_this_computer(target.host);
+        all.iter().find(|to| is_here && to.port == target.port)
+    };
+    let mut at = reverse;
+    for _ in all {
+        match next(at) {
+            Some(next) => at = next,
+            None => return false,
+        }
+    }
+    true
 }
 
 /// Points requests at the target, as if they had been sent to it.
@@ -139,5 +158,25 @@ mod tests {
             };
             assert_eq!(reverse.check().is_ok(), ok, "{target}");
         }
+    }
+
+    #[test]
+    fn ports_that_lead_to_themselves_are_found() {
+        let all = [
+            (1, "http://localhost:1"),
+            (2, "https://127.0.0.1:3/a"),
+            (3, "http://localhost:2"),
+            (4, "http://localhost:3"),
+            (5, "http://localhost:6"),
+            (6, "http://localhost:7"),
+            (8, "http://example.com:8"),
+        ];
+        let all = all.map(|(port, target)| Reverse {
+            port,
+            target: target.to_owned(),
+        });
+        let endless = all.iter().filter(|reverse| is_endless(reverse, &all));
+        let ports: Vec<_> = endless.map(|reverse| reverse.port).collect();
+        assert_eq!(ports, [1, 2, 3, 4]);
     }
 }

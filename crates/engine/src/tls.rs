@@ -24,6 +24,7 @@ use crate::{
     devices::{Devices, Peer},
     event::{Event, FlowId, Recorder, ServerConnection, Target, TlsSide},
     identity::ServerTls,
+    local::local_addr,
     rejection::{Rejection, Rejections},
     rules::Rules,
     send::Own,
@@ -91,11 +92,13 @@ struct Hello<I> {
 
 impl<I: Io + Unpin + ExtensionsRef> Hello<I> {
     async fn read(ingress: I) -> Result<Self, Failure> {
-        // Used when the client sends no SNI, as with bare IP addresses.
-        let fallback = ingress
-            .extensions()
-            .get_ref::<ConnectorTarget>()
-            .map(|target| target.host().to_string());
+        // Used when the client sends no SNI, as with bare IP addresses. On a
+        // reverse port, it asked for the address that it reached.
+        let extensions = ingress.extensions();
+        let fallback = match extensions.get_ref::<ConnectorTarget>() {
+            Some(target) => Some(target.host().to_string()),
+            None => local_addr(extensions).map(|addr| addr.ip().to_string()),
+        };
         let start = LazyConfigAcceptor::new(Acceptor::default(), ingress)
             .await
             .map_err(|e| Failure::new(None, TlsSide::Client, e))?;
@@ -191,6 +194,19 @@ impl<S, O> TlsIntercept<S, O> {
         Ok(Plaintext::Both(Box::new(Bridge::io(ingress, egress))))
     }
 
+    /// Remember that an application accepts our certificate.
+    async fn accepted(&self, extensions: &Extensions) {
+        if extensions.get_ref::<Own>().is_some() {
+            return;
+        }
+        // Reverse ports have none.
+        if let Some(target) = extensions.get_ref::<ConnectorTarget>() {
+            let host = target.host().to_string();
+            self.rejections.succeeded(client(extensions), &host).await;
+        }
+        self.devices.accepted(Peer::from(extensions));
+    }
+
     /// Record why a handshake failed, and give up on an application that keeps
     /// refusing our certificate.
     async fn failed(&self, failure: Failure, extensions: &Extensions, elapsed: Duration) {
@@ -207,9 +223,11 @@ impl<S, O> TlsIntercept<S, O> {
             error: failure.error,
             elapsed,
         });
-        let is_own = extensions.get_ref::<Own>().is_some();
+        // Own requests accept it everywhere, and a reverse port never passes on.
+        let counts = extensions.get_ref::<Own>().is_none()
+            && extensions.get_ref::<ConnectorTarget>().is_some();
         let trusts = self.devices.trusts(Peer::from(extensions));
-        if let Some(answer) = failure.answer.filter(|_| !is_own)
+        if let Some(answer) = failure.answer.filter(|_| counts)
             && let Some(Rejection { host, app }) = self
                 .rejections
                 .failed(client, trusts, &target.host, &answer)
@@ -238,11 +256,7 @@ where
             .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
         match result {
             Ok(plaintext) => {
-                if extensions.get_ref::<Own>().is_none() {
-                    let host = target(extensions.get_ref()).host;
-                    self.rejections.succeeded(client(&extensions), &host).await;
-                    self.devices.accepted(Peer::from(&extensions));
-                }
+                self.accepted(&extensions).await;
                 match plaintext {
                     Plaintext::Both(bridge) => self.inner.serve(*bridge).await.map_err(Into::into),
                     Plaintext::ClientOnly(ingress) => self
@@ -282,13 +296,11 @@ where
             .await
             .unwrap_or_else(|e| Err(Failure::new(None, TlsSide::Client, e)));
         match result {
-            Ok(ingress) => self
-                .0
-                .alone
-                .serve(ingress)
-                .await
-                .map(drop)
-                .map_err(Into::into),
+            Ok(ingress) => {
+                self.0.accepted(&extensions).await;
+                let served = self.0.alone.serve(ingress).await;
+                served.map(drop).map_err(Into::into)
+            }
             Err(failure) => {
                 let elapsed = started.elapsed();
                 self.0.failed(failure, &extensions, elapsed).await;

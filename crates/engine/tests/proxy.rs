@@ -1005,3 +1005,20 @@ async fn slow_applications_get_the_whole_answer_of_a_server_that_closes() {
     read.expect("the connection stays open").unwrap();
     assert_eq!(content.len(), LENGTH);
 }
+
+/// Some connections always end early. Only those in a row tell something.
+#[tokio::test]
+async fn successes_count_even_if_rules_replace_the_server() {
+    let proxy = TestProxy::start(vec![]).await;
+    proxy.rejections.set_enabled(true);
+    let set = r#"{"formatVersion":1,"enabled":true,"rules":[{"id":1,"enabled":true,
+        "kind":"block","match":{"url":"localhost"}}]}"#;
+    let set = peekwire_core::RuleSet::parse(set.as_bytes()).unwrap();
+    assert_eq!(proxy.rules.set(&set), []);
+    for _ in 0..3 {
+        let refused = proxy.try_tls(9, &["http/1.1"], RootCertStore::empty());
+        assert!(refused.await.is_err());
+        proxy.tls(9, &["http/1.1"]).await;
+    }
+    assert_eq!(proxy.rejections.list(), []);
+}
