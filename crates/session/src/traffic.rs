@@ -9,7 +9,8 @@ use std::{
 };
 
 use peekwire_store::{
-    FileError, Flow, Store, is_session, read_har, read_session, secret, write_har, write_session,
+    CharlesFormat, FileError, Flow, Store, is_session, read_charles, read_har, read_session,
+    secret, write_har, write_session,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,18 @@ use serde::{Deserialize, Serialize};
 pub enum Format {
     Session,
     Har,
+}
+
+impl Format {
+    /// The format that belongs to the name of a file.
+    pub fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "peekwire" => Some(Self::Session),
+            "har" => Some(Self::Har),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,54 +70,71 @@ pub fn write(path: &Path, store: &Store, saving: &Saving) -> Result<usize, Strin
         count += 1;
         Some(flow)
     });
+    let written = write_flows(path, saving.format, flows)?;
+    Ok(written.unwrap_or(count))
+}
+
+/// Write requests to a file. Returns how many there are in it, if it differs
+/// from what was given: HAR has no place for connections without a request.
+pub fn write_flows(
+    path: &Path,
+    format: Format,
+    flows: impl Iterator<Item = Flow>,
+) -> Result<Option<usize>, String> {
     // A failure must not leave half a file in place of a good one.
     let mut new = path.as_os_str().to_owned();
     new.push(".part");
     let result = (|| {
         let to = BufWriter::new(File::create(&new)?);
-        let written = match saving.format {
+        let written = match format {
             Format::Session => write_session(to, flows).map(|()| None),
             Format::Har => write_har(to, env!("CARGO_PKG_VERSION"), flows).map(Some),
         }?;
         fs::rename(&new, path)?;
         Ok::<_, FileError>(written)
     })();
-    match result {
-        Ok(written) => Ok(written.unwrap_or(count)),
-        Err(error) => {
-            let _ = fs::remove_file(&new);
-            Err(format!("cannot save {}: {error}", path.display()))
-        }
-    }
+    result.map_err(|error| {
+        let _ = fs::remove_file(&new);
+        format!("cannot save {}: {error}", path.display())
+    })
 }
 
 /// Add the requests of a file to `store`.
 pub fn read(path: &Path, store: &Store) -> Result<Opened, String> {
+    let mut opened = Opened::default();
+    let whole = read_flows(path, |flow| {
+        opened.first.get_or_insert(flow.id.0);
+        opened.count += 1;
+        store.add(flow);
+    })?;
+    opened.damaged = !whole;
+    Ok(opened)
+}
+
+/// Read the requests of a file. Returns `false` if its end is missing.
+pub fn read_flows(path: &Path, mut each: impl FnMut(Flow)) -> Result<bool, String> {
     let name: Arc<str> = path
         .file_name()
         .map(|name| name.to_string_lossy().into())
         .unwrap_or_else(|| "file".into());
-    let mut opened = Opened::default();
     let each = |mut flow: Flow| {
         flow.source = Some(name.clone());
-        opened.first.get_or_insert(flow.id.0);
-        opened.count += 1;
-        store.add(flow);
+        each(flow);
     };
-    let whole = (|| {
+    (|| {
         let mut file = File::open(path)?;
         let mut start = [0; 64];
         let length = file.read(&mut start)?;
         file.rewind()?;
         if is_session(&start[..length]) {
             read_session(file, each)
+        } else if let Some(format) = CharlesFormat::of(&start[..length]) {
+            read_charles(file, format, each).map(|()| true)
         } else {
             read_har(file, each).map(|()| true)
         }
     })()
-    .map_err(|error| format!("cannot open {name}: {error}"))?;
-    opened.damaged = !whole;
-    Ok(opened)
+    .map_err(|error: FileError| format!("cannot open {name}: {error}"))
 }
 
 #[cfg(test)]

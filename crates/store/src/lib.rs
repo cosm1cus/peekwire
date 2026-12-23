@@ -4,6 +4,7 @@
 //! budget. Lists use the small [`Summary`]; bodies are read one at a time.
 
 mod body;
+mod charles;
 mod curl;
 mod flow;
 mod har;
@@ -13,6 +14,7 @@ pub mod secret;
 mod store;
 
 pub use body::{Body, BodyState};
+pub use charles::{CharlesFormat, read_charles};
 pub use curl::{Shell, curl};
 pub use flow::{
     Asked, Content, ContentNote, Flow, FlowKind, Message, Phases, RawContent, Summary, Timing,

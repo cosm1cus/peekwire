@@ -42,6 +42,8 @@ pub enum FileError {
     Unknown,
     #[error("this file was made by a newer PeekWire. Update PeekWire to open it")]
     Newer,
+    #[error("only Charles itself can read this file. Open it there and save it in the JSON format")]
+    OldCharles,
 }
 
 #[derive(Serialize, Deserialize)]

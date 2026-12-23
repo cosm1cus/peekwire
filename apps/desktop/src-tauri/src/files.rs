@@ -9,6 +9,8 @@ use tauri_plugin_dialog::DialogExt;
 
 const SESSION: &str = "peekwire";
 const HAR: &str = "har";
+/// Of Charles. The second is explained when it is opened: only Charles reads it.
+const CHARLES: [&str; 3] = ["chlz", "chls", "chlsj"];
 
 pub fn save(
     window: &WebviewWindow,
@@ -39,7 +41,10 @@ pub fn open(window: &WebviewWindow, store: &Store) -> Result<Option<Opened>, Str
         .dialog()
         .file()
         .set_parent(window)
-        .add_filter("Recorded traffic", &[SESSION, HAR])
+        .add_filter(
+            "Recorded traffic",
+            &[&[SESSION, HAR], CHARLES.as_slice()].concat(),
+        )
         .blocking_pick_file();
     let Some(path) = chosen else { return Ok(None) };
     let path = path.into_path().map_err(|e| e.to_string())?;

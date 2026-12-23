@@ -490,7 +490,7 @@ pub fn read_har(mut from: impl Read, mut each: impl FnMut(Flow)) -> Result<(), F
 const MAX_MS: f64 = 366.0 * 24.0 * 3600.0 * 1000.0;
 
 /// A time in milliseconds. HAR uses -1 for what does not apply.
-fn duration(ms: Option<f64>) -> Option<Duration> {
+pub(crate) fn duration(ms: Option<f64>) -> Option<Duration> {
     ms.filter(|ms| (0.0..=MAX_MS).contains(ms))
         .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
 }
@@ -590,49 +590,72 @@ impl Entry {
 }
 
 fn server(known: Option<Server>, ip: Option<String>, phases: &Phases) -> Option<ServerUse> {
-    let known = known.or_else(|| {
+    let known = known.map(|known| known.into_use(phases));
+    known.or_else(|| {
         // Browsers write IPv6 addresses in brackets.
         let ip: IpAddr = ip?.trim_matches(['[', ']']).parse().ok()?;
-        Some(Server {
-            address: Some(SocketAddr::new(ip, 0)),
-            reused: phases.connect.is_none(),
-            tls_version: None,
-            cipher: None,
-            client_certificate: None,
-            proxy: None,
-        })
-    })?;
-    Some(ServerUse {
-        opened: if known.reused {
-            Opened::Earlier
-        } else {
-            Opened::Before
-        },
-        connection: Arc::new(ServerConnection {
-            address: known.address,
-            dns: phases.dns,
-            connect: phases.connect.unwrap_or_default(),
-            tls: known.tls_version.map(|version| TlsSession {
-                version,
-                cipher: known.cipher.unwrap_or_default(),
-                handshake: phases.tls.unwrap_or_default(),
-                client_certificate: client_certificate(known.client_certificate),
-            }),
-            proxy: known.proxy,
-        }),
+        Some(server_at(SocketAddr::new(ip, 0), None, phases))
     })
+}
+
+impl Server {
+    fn into_use(self, phases: &Phases) -> ServerUse {
+        let known = self;
+        ServerUse {
+            opened: if known.reused {
+                Opened::Earlier
+            } else {
+                Opened::Before
+            },
+            connection: Arc::new(ServerConnection {
+                address: known.address,
+                dns: phases.dns,
+                connect: phases.connect.unwrap_or_default(),
+                tls: known.tls_version.map(|version| TlsSession {
+                    version,
+                    cipher: known.cipher.unwrap_or_default(),
+                    handshake: phases.tls.unwrap_or_default(),
+                    client_certificate: client_certificate(known.client_certificate),
+                }),
+                proxy: known.proxy,
+            }),
+        }
+    }
+}
+
+/// As PeekWire writes it.
+pub(crate) fn known_version(text: &str) -> String {
+    match text.to_ascii_lowercase().as_str() {
+        "h2" | "http/2" | "http/2.0" => "HTTP/2.0",
+        "h3" | "http/3" | "http/3.0" => "HTTP/3.0",
+        "http/1.1" => "HTTP/1.1",
+        "http/1.0" => "HTTP/1.0",
+        _ => text,
+    }
+    .to_owned()
+}
+
+/// For files that know only this much about the connection.
+pub(crate) fn server_at(
+    address: SocketAddr,
+    tls: Option<(String, Option<String>)>,
+    phases: &Phases,
+) -> ServerUse {
+    let (tls_version, cipher) = tls.unzip();
+    let known = Server {
+        address: Some(address),
+        reused: phases.connect.is_none(),
+        tls_version,
+        cipher: cipher.flatten(),
+        client_certificate: None,
+        proxy: None,
+    };
+    known.into_use(phases)
 }
 
 impl Side {
     fn version(&self) -> String {
-        let version = self.http_version.clone().unwrap_or_default();
-        match version.to_ascii_lowercase().as_str() {
-            "h2" | "http/2" | "http/2.0" => "HTTP/2.0".to_owned(),
-            "h3" | "http/3" | "http/3.0" => "HTTP/3.0".to_owned(),
-            "http/1.1" => "HTTP/1.1".to_owned(),
-            "http/1.0" => "HTTP/1.0".to_owned(),
-            _ => version,
-        }
+        known_version(self.http_version.as_deref().unwrap_or_default())
     }
 
     fn into_parts(self, state: BodyState, missing: bool) -> (Vec<Header>, Body) {
