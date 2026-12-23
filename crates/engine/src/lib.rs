@@ -11,6 +11,7 @@ mod change;
 mod connect;
 mod devices;
 mod event;
+mod guest;
 mod held;
 mod hosts;
 mod identity;

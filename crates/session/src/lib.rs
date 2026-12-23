@@ -75,6 +75,10 @@ pub struct Session {
     system_proxy: SystemProxy,
     /// Connected emulators, and the port of the proxy that each looks for.
     android: Mutex<HashMap<String, u16>>,
+    /// The apps in them by their user ids, as far as they are known.
+    android_apps: Mutex<HashMap<String, HashMap<u32, String>>>,
+    /// Held while a device is asked for them.
+    asking_android: Mutex<()>,
     /// Whether changes are kept for the next start.
     is_kept: bool,
     inner: Mutex<Inner>,
@@ -159,6 +163,8 @@ impl Session {
             saving: Mutex::default(),
             system_proxy: SystemProxy::new(&dir),
             android: Mutex::default(),
+            android_apps: Mutex::default(),
+            asking_android: Mutex::default(),
             is_kept,
             inner: Mutex::new(Inner {
                 settings,
@@ -231,20 +237,35 @@ impl Session {
                 client,
                 addr,
                 own: false,
+                ref guest,
             } = event
             {
                 let session = session.upgrade();
-                match session.and_then(|session| session.device_name(addr.ip())) {
-                    Some(name) => {
-                        rejections.name_client(client, name.clone());
-                        let info = ClientInfo {
-                            name,
-                            pid: 0,
-                            path: None,
-                        };
-                        store.set_client(client, info);
+                let (store, rejections) = (store.clone(), rejections.clone());
+                let set_name = move |name: String| {
+                    rejections.name_client(client, name.clone());
+                    let info = ClientInfo {
+                        name,
+                        pid: 0,
+                        path: None,
+                    };
+                    store.set_client(client, info);
+                };
+                let name = session
+                    .as_ref()
+                    .and_then(|session| session.device_name(addr.ip()));
+                match (name, guest.clone(), session) {
+                    (Some(name), ..) => set_name(name),
+                    (_, Some(guest), Some(session)) => {
+                        // Asking the emulator takes a moment.
+                        match session.known_android_app(&guest) {
+                            Some(name) => set_name(name),
+                            None => drop(thread::spawn(move || {
+                                set_name(session.find_android_app(&guest));
+                            })),
+                        }
                     }
-                    None => {
+                    _ => {
                         let _ = clients.send((client, addr));
                     }
                 }

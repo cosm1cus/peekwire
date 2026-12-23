@@ -3736,6 +3736,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "peekwire-android-relay"
+version = "0.4.0"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "peekwire-cli"
 version = "0.4.0"
 dependencies = [

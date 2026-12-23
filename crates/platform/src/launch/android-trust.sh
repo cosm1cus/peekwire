@@ -6,9 +6,14 @@ APEX=/apex/com.android.conscrypt/cacerts
 OLD=/system/etc/security/cacerts
 
 # Chrome wants public logs for certificates of the system. This one has none.
+FLAGS="_ --ignore-certificate-errors-spki-list=$3"
+if [ "$(cat /data/local/tmp/chrome-command-line 2>/dev/null)" != "$FLAGS" ]; then
+  # It reads this only when it starts. It opens its pages again.
+  am force-stop com.android.chrome </dev/null >/dev/null 2>&1 || true
+fi
 for name in chrome webview; do
   for dir in /data/local /data/local/tmp; do
-    echo "_ --ignore-certificate-errors-spki-list=$3" > $dir/$name-command-line
+    echo "$FLAGS" > $dir/$name-command-line
     chmod 644 $dir/$name-command-line
   done
 done

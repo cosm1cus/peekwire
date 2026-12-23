@@ -68,11 +68,15 @@ others.
 3. In PeekWire, choose **Start, Android emulator** and press **Start** beside the device.
 
 Then **Install an app** takes its `.apk` file, all of them if it has several, or an archive of them
-(`.apks`, `.xapk`, `.apkm`). The certificate is only in the memory of the device, so a cold boot
-removes it, and the proxy is turned off when PeekWire is closed.
+(`.apks`, `.xapk`, `.apkm`). The list shows each app by its name, such as “YouTube (Android)”. Apps
+that ignore a proxy are seen, too: the connections of the whole device are redirected, by rules in
+its memory and a small program (`crates/android-relay`). When PeekWire is closed, they go to their
+servers directly again. The certificate is also only in the memory, so a cold boot removes it.
 
 Some apps do not work: those that accept only their own certificate, such as those of many banks,
-and those that open only if Google Play installed them. Apps that ignore the proxy are not seen.
+and those that open only if Google Play installed them. On a computer with an ARM processor, such
+as a Mac with Apple silicon, PeekWire sets only a proxy, so apps that ignore it are not seen and
+all apps are listed as “Android emulator”.
 
 ## Phones
 

@@ -44,7 +44,7 @@ export function AndroidDialog({ backend, onClose }: Props) {
         : `Starting ${name}. The first time takes a few minutes.`,
       async () => {
         await backend.openAndroid(name);
-        return "Connected. If an app was already open, close and open it again: it keeps its old connections.";
+        return "Connected. If an app that was already open shows errors, close it and open it again.";
       },
     );
   const install = ({ name }: AndroidDevice) =>

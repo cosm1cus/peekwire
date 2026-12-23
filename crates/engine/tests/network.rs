@@ -119,6 +119,57 @@ async fn socks5_connections_are_intercepted_like_others() {
     assert_eq!(requested(&proxy).await, "http://plain.test/a");
 }
 
+/// Connect as the relay in an emulator does.
+async fn from_emulator(proxy: &TestProxy, name: &str, port: u16) -> TcpStream {
+    let mut socket = TcpStream::connect(proxy.handle.addr()).await.unwrap();
+    let mut turn = async |sent: &[u8], count: usize| {
+        socket.write_all(sent).await.unwrap();
+        let mut answer = vec![0; count];
+        socket.read_exact(&mut answer).await.unwrap();
+        answer
+    };
+    assert_eq!(turn(&[5, 1, 0x80], 2).await, [5, 0x80]);
+    let [high, low] = port.to_be_bytes();
+    let request = [5, 1, 0, 1, 127, 0, 0, 1, high, low];
+    let request = [&[name.len() as u8], name.as_bytes(), &request].concat();
+    assert_eq!(turn(&request, 10).await[..2], [5, 0]);
+    socket
+}
+
+#[tokio::test]
+async fn redirected_connections_get_the_name_of_their_server() {
+    let app = "emulator-5554/10143";
+    let guest = |event: &Event| match event {
+        Event::ClientConnected { guest, .. } => guest.clone(),
+        _ => None,
+    };
+    let (origin, root) = hello_origin().await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let socket = from_emulator(&proxy, app, origin.port()).await;
+    let mut tls = proxy.tls_over(socket, HOST).await;
+    assert!(get(&mut tls, HOST).await.ends_with("hi"));
+    assert_eq!(requested(&proxy).await, format!("https://{HOST}/a"));
+    assert_eq!(proxy.wait_for(guest).await, app);
+
+    // A name that is not known here does not matter.
+    let (origin, _) = plain_origin(OK).await;
+    let proxy = TestProxy::start(vec![]).await;
+    let mut socket = from_emulator(&proxy, app, origin.port()).await;
+    assert!(get(&mut socket, "plain.invalid").await.ends_with("hi"));
+    assert_eq!(requested(&proxy).await, "http://plain.invalid/a");
+
+    // The server may speak first.
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut socket = from_emulator(&proxy, app, port).await;
+    let (mut accepted, _) = timeout(LIMIT, server.accept()).await.unwrap().unwrap();
+    accepted.write_all(b"220 hi").await.unwrap();
+    let mut greeting = [0; 6];
+    let read = socket.read_exact(&mut greeting);
+    timeout(LIMIT, read).await.unwrap().unwrap();
+    assert_eq!(&greeting, b"220 hi");
+}
+
 #[tokio::test]
 async fn socks5_refusals_are_told_apart() {
     let proxy = TestProxy::start(vec![]).await;

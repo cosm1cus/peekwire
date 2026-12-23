@@ -2,6 +2,7 @@
 //! installed, but an emulator lets us add ours to those of the system.
 
 use std::{
+    collections::HashMap,
     env,
     fs::{self, File},
     io::{self, Read},
@@ -22,6 +23,15 @@ use crate::PlatformError;
 const CERT_FILE: &str = "d633cd87.0";
 const SCRIPT: &str = include_str!("android-trust.sh");
 const LIBS_SCRIPT: &str = include_str!("android-libs.sh");
+const NETWORK_SCRIPT: &str = include_str!("android-network.sh");
+/// Built from `crates/android-relay` by `scripts/android-relay.mjs`.
+const RELAY: &[u8] = include_bytes!("android-relay-x86_64");
+const RELAY_PORT: u16 = 48899;
+/// The first user id that belongs to an app. The system has the others.
+const FIRST_APP: u32 = 10_000;
+/// The names that people know, which the usual home screen of Android keeps.
+const LABELS: &str = "sqlite3 /data/data/com.google.android.apps.nexuslauncher/databases/app_icons.db \
+    \"select componentName, label from icons where componentName like '%.'\" 2>/dev/null";
 /// How an emulator reaches this computer.
 const HOST: &str = "10.0.2.2";
 const TEMP: &str = "/data/local/tmp";
@@ -159,15 +169,63 @@ impl Android {
         self.wait_for_android(&serial)?;
         self.become_root(&serial)?;
         self.trust(&serial, launcher)?;
-        let proxy = format!("{HOST}:{}", launcher.proxy.port());
-        self.shell(&serial, &format!("settings put global http_proxy {proxy}"))?;
+        self.redirect(&serial, launcher)?;
         Ok(serial)
+    }
+
+    /// Send the connections of all apps through PeekWire.
+    fn redirect(&self, serial: &str, launcher: &Launcher) -> Result<(), PlatformError> {
+        let proxy = format!("{HOST}:{}", launcher.proxy.port());
+        let processor = self.shell(serial, "getprop ro.product.cpu.abi")?;
+        if processor.trim() != "x86_64" {
+            // We have no relay for it. Most apps keep to this setting.
+            let line = format!("settings put global http_proxy {proxy}");
+            return self.shell(serial, &line).map(drop);
+        }
+        let relay = self.push(serial, launcher, "peekwire-relay", RELAY)?;
+        let script = NETWORK_SCRIPT.replace('\r', "");
+        let script = self.push(serial, launcher, "peekwire-network.sh", script.as_bytes())?;
+        let line = format!("sh {script} on {relay} {RELAY_PORT} {proxy} {serial}");
+        match self.shell(serial, &line)?.trim() {
+            // An older PeekWire may have left it on.
+            "connected" => self
+                .shell(serial, "settings put global http_proxy :0")
+                .map(drop),
+            other => Err(refused("Android", other)),
+        }
+    }
+
+    /// Put a file of ours on the device. Returns where it is.
+    fn push(
+        &self,
+        serial: &str,
+        launcher: &Launcher,
+        name: &str,
+        content: &[u8],
+    ) -> Result<String, PlatformError> {
+        let dir = launcher.dir.join("android");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join(name);
+        fs::write(&file, content)?;
+        let to = format!("{TEMP}/{name}");
+        self.on(serial, &["push", &file.to_string_lossy(), &to], QUICK)?;
+        Ok(to)
+    }
+
+    /// The apps of a device by their user ids.
+    pub fn apps(&self, serial: &str) -> Result<HashMap<u32, String>, PlatformError> {
+        let packages = self.shell(serial, "pm list packages -U")?;
+        // Without the names, there are still those of the packages.
+        let labels = self.shell(serial, LABELS).unwrap_or_default();
+        Ok(name_apps(&packages, &labels))
     }
 
     /// Let the device reach the internet without PeekWire again.
     pub fn disconnect(&self, serial: &str) -> Result<(), PlatformError> {
-        let line = "settings put global http_proxy :0";
-        self.on(serial, &["shell", line], Duration::from_secs(5))
+        let line = format!(
+            "settings put global http_proxy :0; [ ! -f {TEMP}/peekwire-network.sh ] || sh {TEMP}/peekwire-network.sh off"
+        );
+        self.on(serial, &["shell", &line], Duration::from_secs(5))
             .map(drop)
     }
 
@@ -269,25 +327,54 @@ impl Android {
     }
 
     fn trust(&self, serial: &str, launcher: &Launcher) -> Result<(), PlatformError> {
-        let dir = launcher.dir.join("android");
-        fs::create_dir_all(&dir)?;
-        for (name, text) in [
-            ("peekwire.pem", launcher.cert_pem),
-            ("peekwire-trust.sh", SCRIPT),
-        ] {
-            let file = dir.join(name);
-            // A shell of Android does not like the line ends of Windows.
-            fs::write(&file, text.replace('\r', ""))?;
-            let to = format!("{TEMP}/{name}");
-            self.on(serial, &["push", &file.to_string_lossy(), &to], QUICK)?;
-        }
+        // A shell of Android does not like the line ends of Windows.
+        let [cert, script] = [launcher.cert_pem, SCRIPT].map(|text| text.replace('\r', ""));
+        let cert = self.push(serial, launcher, "peekwire.pem", cert.as_bytes())?;
+        let script = self.push(serial, launcher, "peekwire-trust.sh", script.as_bytes())?;
         let key = BASE64_STANDARD.encode(launcher.cert_key);
-        let line = format!("sh {TEMP}/peekwire-trust.sh {TEMP}/peekwire.pem {CERT_FILE} '{key}'");
+        let line = format!("sh {script} {cert} {CERT_FILE} '{key}'");
         match self.shell(serial, &line)?.trim() {
             "trusted" => Ok(()),
             other => Err(refused("Android", other)),
         }
     }
+}
+
+/// `packages` has lines like `package:com.a.b uid:10143`, and `labels` like
+/// `com.a.b/com.a.b.|Name`.
+fn name_apps(packages: &str, labels: &str) -> HashMap<u32, String> {
+    let labels: HashMap<&str, &str> = labels
+        .lines()
+        .filter_map(|line| {
+            let (component, label) = line.trim().split_once('|')?;
+            Some((component.split_once('/')?.0, label))
+        })
+        .filter(|(_, label)| !label.is_empty())
+        .collect();
+    let mut apps: HashMap<u32, (bool, &str)> = HashMap::new();
+    for line in packages.lines() {
+        let line = line.trim().strip_prefix("package:");
+        let Some((package, uid)) = line.and_then(|line| line.split_once(" uid:")) else {
+            continue;
+        };
+        // One for each user of the device, but there is only one.
+        let Some(uid) = uid.split(',').next().and_then(|uid| uid.parse().ok()) else {
+            continue;
+        };
+        if uid < FIRST_APP {
+            continue;
+        }
+        let label = labels.get(package);
+        let found = (label.is_some(), label.copied().unwrap_or(package));
+        // Packages may share an id. The one that people see stands for all.
+        let known = apps.entry(uid).or_insert(found);
+        if !known.0 && found.0 {
+            *known = found;
+        }
+    }
+    apps.into_iter()
+        .map(|(uid, (_, name))| (uid, name.to_owned()))
+        .collect()
 }
 
 /// The `.apk` files among these and inside the archives among these.
@@ -389,6 +476,20 @@ mod tests {
             fs::write(program, "").unwrap();
         }
         assert!(here(Android::find(Some(dir.path()))));
+    }
+
+    #[test]
+    fn apps_get_the_names_that_people_know() {
+        let packages = "package:com.a uid:10001\r
+package:com.b.helper uid:10002\r
+package:com.b uid:10002\r
+package:android uid:1000\r
+";
+        let apps = name_apps(packages, "com.b/com.b.|Bee | Co\r\ncom.a/com.a.|\r\n");
+        let name = |uid| apps.get(&uid).map(String::as_str);
+        assert_eq!(name(10001), Some("com.a"));
+        assert_eq!(name(10002), Some("Bee | Co"));
+        assert_eq!(apps.len(), 2);
     }
 
     #[test]

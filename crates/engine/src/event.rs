@@ -140,6 +140,10 @@ pub enum Event {
         addr: SocketAddr,
         /// Made by a [`Sender`](crate::Sender), not by an application.
         own: bool,
+        /// How it introduced itself, if it is an app inside an emulator whose
+        /// connections are redirected: the emulator and the user id of the app,
+        /// such as `emulator-5554/10143`.
+        guest: Option<String>,
     },
     Request {
         id: FlowId,

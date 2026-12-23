@@ -22,12 +22,19 @@ use tokio::{
 
 use crate::{
     devices::{Devices, Peer},
+    guest,
     tunnel::OpenTunnel,
 };
 
 /// The first byte of every SOCKS5 connection. No HTTP request starts with it.
 pub(crate) const VERSION: u8 = 5;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The way to connect without a login.
+const OPEN: u8 = 0;
+/// Our own way, for the relay in an emulator (`crates/android-relay`). It names
+/// the app. The numbers from here on are free for such use.
+const GUEST: u8 = 0x80;
 
 const NOT_ALLOWED: u8 = 2;
 const HOST_UNREACHABLE: u8 = 4;
@@ -42,18 +49,42 @@ pub(crate) struct ServeSocks<S, O> {
     pub(crate) devices: Arc<Devices>,
 }
 
-/// Read what the application asks for. `None` if it was turned away.
-async fn read_target(stream: &mut TcpStream) -> io::Result<Option<ConnectorTarget>> {
+/// What an application asks for.
+pub(crate) struct Asked {
+    pub(crate) target: ConnectorTarget,
+    /// See [`Event::ClientConnected`](crate::Event::ClientConnected).
+    pub(crate) guest: Option<String>,
+}
+
+/// `None` if the application was turned away.
+pub(crate) async fn read_request(stream: &mut TcpStream) -> Result<Option<Asked>, BoxError> {
+    Ok(timeout(HANDSHAKE_TIMEOUT, read(stream)).await??)
+}
+
+/// How the relay in an emulator introduces an app.
+async fn read_guest(stream: &mut TcpStream) -> io::Result<String> {
+    let mut name = vec![0; stream.read_u8().await?.into()];
+    stream.read_exact(&mut name).await?;
+    String::from_utf8(name).map_err(io::Error::other)
+}
+
+async fn read(stream: &mut TcpStream) -> io::Result<Option<Asked>> {
     let mut greeting = [0; 2];
     stream.read_exact(&mut greeting).await?;
     let mut methods = vec![0; greeting[1].into()];
     stream.read_exact(&mut methods).await?;
-    if !methods.contains(&0) {
+    let mut guest = None;
+    let is_local = stream.stream.peer_addr()?.ip().to_canonical().is_loopback();
+    if methods.contains(&OPEN) {
+        stream.write_all(&[VERSION, OPEN]).await?;
+    } else if methods.contains(&GUEST) && is_local {
+        stream.write_all(&[VERSION, GUEST]).await?;
+        guest = Some(read_guest(stream).await?);
+    } else {
         // It insists on a login, and there is none.
         stream.write_all(&[VERSION, 0xff]).await?;
         return Ok(None);
     }
-    stream.write_all(&[VERSION, 0]).await?;
 
     let mut head = [0; 4];
     stream.read_exact(&mut head).await?;
@@ -84,7 +115,7 @@ async fn read_target(stream: &mut TcpStream) -> io::Result<Option<ConnectorTarge
         return Ok(None);
     }
     match format!("{host}:{port}").parse() {
-        Ok(target) => Ok(Some(target)),
+        Ok(target) => Ok(Some(Asked { target, guest })),
         Err(_) => {
             reply(stream, HOST_UNREACHABLE).await?;
             Ok(None)
@@ -104,16 +135,32 @@ where
     S: Service<BridgeIo<Upgraded, TcpStream>, Output = (), Error: Into<BoxError>> + Clone,
     O: Service<Upgraded, Output = (), Error: Into<BoxError>> + Clone,
 {
-    pub(crate) async fn serve(&self, mut stream: TcpStream) -> Result<(), BoxError> {
-        let Some(target) = timeout(HANDSHAKE_TIMEOUT, read_target(&mut stream)).await?? else {
-            return Ok(());
-        };
+    pub(crate) async fn serve(&self, mut stream: TcpStream, asked: Asked) -> Result<(), BoxError> {
+        let Asked { mut target, guest } = asked;
         if !self.devices.admits(Peer::from(stream.extensions())) {
             reply(&mut stream, NOT_ALLOWED).await?;
             return Ok(());
         }
-        let way = match self.open.open(&target, stream.extensions()).await {
+        let mut way = None;
+        if guest.is_some() {
+            // It gave only an IP address. The name comes with what it sends, and
+            // for that it has to believe that it is connected.
+            reply(&mut stream, 0).await?;
+            if let Some(named) = guest::name_target(&stream.stream, &target).await? {
+                way = self.open.open(&named, stream.extensions()).await.ok();
+                // The name may be unknown outside the emulator.
+                if way.is_some() {
+                    target = named;
+                }
+            }
+        }
+        let opened = match way {
+            Some(way) => Ok(way),
+            None => self.open.open(&target, stream.extensions()).await,
+        };
+        let way = match opened {
             Ok(way) => way,
+            Err(_) if guest.is_some() => return Ok(()),
             Err(kind) => {
                 let code = match kind {
                     ConnectionErrorKind::Timeout => HOST_UNREACHABLE,
@@ -123,7 +170,9 @@ where
                 return Ok(());
             }
         };
-        reply(&mut stream, 0).await?;
+        if guest.is_none() {
+            reply(&mut stream, 0).await?;
+        }
         stream.extensions().insert(target);
         let upgraded = Upgraded::new(stream, Bytes::new());
         self.open.serve_way(way, upgraded).await

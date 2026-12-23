@@ -350,13 +350,16 @@ struct Accept<S> {
 }
 
 impl<S> Accept<S> {
-    fn identify(&self, stream: &TcpStream) {
+    fn identify(&self, stream: &TcpStream, guest: Option<String>) {
         let extensions = stream.extensions();
         let info = extensions.get_ref::<SocketInfo>();
         let peer = info.map(Peer::of);
         let addr: Option<SocketAddr> = info.map(|info| info.peer_addr().into());
         if let Some(peer) = peer {
-            extensions.insert(peer);
+            extensions.insert(Peer {
+                guest: guest.is_some(),
+                ..peer
+            });
         }
         let own = addr.and_then(|addr| self.own.take(addr));
         let client = own.unwrap_or_else(ClientId::next);
@@ -369,6 +372,7 @@ impl<S> Accept<S> {
                 client,
                 addr,
                 own: own.is_some(),
+                guest,
             });
         }
     }
@@ -382,7 +386,7 @@ where
     type Error = BoxError;
 
     async fn serve(&self, stream: TcpStream) -> Result<(), BoxError> {
-        self.identify(&stream);
+        self.identify(&stream, None);
         self.inner.serve(stream).await.map(drop).map_err(Into::into)
     }
 }
@@ -403,7 +407,7 @@ where
     type Output = ();
     type Error = BoxError;
 
-    async fn serve(&self, stream: TcpStream) -> Result<(), BoxError> {
+    async fn serve(&self, mut stream: TcpStream) -> Result<(), BoxError> {
         let mut first = [0];
         // Browsers open connections in advance. They must not delay the end.
         tokio::select! {
@@ -411,8 +415,11 @@ where
             () = self.accept.scope.cancelled() => return Ok(()),
         }
         if first == [socks::VERSION] {
-            self.accept.identify(&stream);
-            self.socks.serve(stream).await
+            let asked = socks::read_request(&mut stream).await?;
+            let guest = asked.as_ref().and_then(|asked| asked.guest.clone());
+            self.accept.identify(&stream, guest);
+            let Some(asked) = asked else { return Ok(()) };
+            self.socks.serve(stream, asked).await
         } else {
             self.accept.serve(stream).await
         }

@@ -119,6 +119,9 @@ impl Devices {
 
     /// Whether a device has the certificate. `None` for this computer.
     pub(crate) fn trusts(&self, peer: Peer) -> Option<bool> {
+        if peer.guest {
+            return Some(true);
+        }
         let known = self.lock();
         let device = known.iter().find(|device| device.address == peer.address);
         (!peer.local).then(|| device.is_some_and(|device| device.trusts))
@@ -178,6 +181,8 @@ pub(crate) struct Peer {
     pub(crate) address: IpAddr,
     /// This computer itself.
     pub(crate) local: bool,
+    /// An emulator on this computer, which has the certificate.
+    pub(crate) guest: bool,
 }
 
 impl Peer {
@@ -190,6 +195,7 @@ impl Peer {
         Self {
             address,
             local: address.is_loopback() || is_same,
+            guest: false,
         }
     }
 
@@ -198,6 +204,7 @@ impl Peer {
         extensions.get_ref::<Self>().copied().unwrap_or(Self {
             address: IpAddr::from([0, 0, 0, 0]),
             local: false,
+            guest: false,
         })
     }
 }
@@ -245,6 +252,7 @@ mod tests {
         Peer {
             address: IpAddr::from([192, 168, 1, last]),
             local: false,
+            guest: false,
         }
     }
 
@@ -253,6 +261,7 @@ mod tests {
         let devices = Devices::new();
         let here = Peer {
             local: true,
+            guest: false,
             ..peer(1)
         };
         assert!(devices.admits(here));

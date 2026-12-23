@@ -87,11 +87,51 @@ impl Session {
         let serial = self.need_android()?.open(name, &launcher);
         let serial = serial.map_err(|e| e.to_string())?;
         let port = launcher.proxy.port();
+        // It may be another device than before.
+        self.android_apps().remove(&serial);
         self.connected().insert(serial, port);
         Ok(())
     }
 
-    /// Without this, a device has no internet after PeekWire is closed.
+    /// The name of an app that is known already. See
+    /// [`Event::ClientConnected`](peekwire_engine::Event::ClientConnected).
+    pub(super) fn known_android_app(&self, guest: &str) -> Option<String> {
+        let (serial, uid) = split(guest)?;
+        if uid < 10_000 {
+            return Some("Android system".to_owned());
+        }
+        let apps = self.android_apps();
+        let name = apps.get(serial)?.get(&uid)?;
+        // The computer may have a program with the same name.
+        Some(format!("{name} (Android)"))
+    }
+
+    /// Ask the device for its name.
+    pub(super) fn find_android_app(&self, guest: &str) -> String {
+        let asking = self.asking_android.lock();
+        let _asking = asking.unwrap_or_else(PoisonError::into_inner);
+        // Apps open many connections at once, and one answer is for all.
+        if let Some(name) = self.known_android_app(guest) {
+            return name;
+        }
+        if let (Some((serial, uid)), Some(android)) = (split(guest), self.find_android()) {
+            let mut apps = android.apps(serial).unwrap_or_default();
+            // It is not asked again for one that it does not know.
+            let number = || format!("app {uid}");
+            apps.entry(uid).or_insert_with(number);
+            self.android_apps().insert(serial.to_owned(), apps);
+        }
+        self.known_android_app(guest)
+            .unwrap_or_else(|| "Android".to_owned())
+    }
+
+    fn android_apps(&self) -> MutexGuard<'_, HashMap<String, HashMap<u32, String>>> {
+        self.android_apps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Without this, apps go on through PeekWire, or past it if it is closed.
     pub fn disconnect_android(&self) {
         let connected = std::mem::take(&mut *self.connected());
         if connected.is_empty() {
@@ -111,6 +151,15 @@ impl Session {
         let device = devices.into_iter().find(|device| device.name == name);
         let serial = device.and_then(|device| device.serial);
         let serial = serial.ok_or("this device is not running")?;
-        android.install(&serial, files).map_err(|e| e.to_string())
+        let installed = android.install(&serial, files);
+        // An app may have got the id of another one that was removed.
+        self.android_apps().remove(&serial);
+        installed.map_err(|e| e.to_string())
     }
+}
+
+/// The device and the user id of an app.
+fn split(guest: &str) -> Option<(&str, u32)> {
+    let (serial, uid) = guest.split_once('/')?;
+    Some((serial, uid.parse().ok()?))
 }
