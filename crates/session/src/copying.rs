@@ -58,15 +58,24 @@ pub fn copy(
                 continue;
             }
         };
-        length += open.len();
-        if length > MAX_TEXT {
+        if length + open.len() > MAX_TEXT {
             return Err("Too much to copy. Save it to a file instead.".to_owned());
         }
+        let open_length = open.len();
         secret::hide(&mut flow);
-        // Without its secrets, a request can be written whenever it can be with them.
-        let hidden = one(&flow, format, ids.len() > 1)?;
-        has_secrets |= hidden != open;
-        parts.push(if hide_secrets { hidden } else { open });
+        // Fails if nobody can tell what is in the body, such as after an unknown encoding.
+        let hidden = one(&flow, format, ids.len() > 1);
+        let differs = hidden.as_ref() != Ok(&open);
+        parts.push(match hidden {
+            _ if !hide_secrets => open,
+            Ok(hidden) => hidden,
+            Err(_) => {
+                problem = Some("the body of this request cannot be checked for secrets".to_owned());
+                continue;
+            }
+        });
+        has_secrets |= differs;
+        length += open_length;
     }
     if let (true, Some(problem)) = (parts.is_empty(), problem) {
         return Err(problem);
@@ -207,6 +216,36 @@ mod tests {
                 .starts_with("GET https://a.b/1\nAccept: text/html\n")
         );
         assert!(copied.has_secrets && !copied.text.contains("s3cr3t"));
+    }
+
+    #[test]
+    fn a_body_in_an_unknown_encoding_does_not_stop_the_others() {
+        let store = store();
+        let header = |name: &str, value: &str| Header {
+            name: name.into(),
+            value: value.as_bytes().to_vec().into(),
+        };
+        store.record(Event::Request {
+            id: FlowId(3),
+            client: None,
+            method: "POST".into(),
+            uri: "https://a.b/3".into(),
+            version: "HTTP/2.0".into(),
+            headers: vec![header("Content-Encoding", "utf-8")],
+        });
+        store.record(Event::BodyChunk {
+            id: FlowId(3),
+            direction: Direction::ToServer,
+            data: "{\"a\":1}".into(),
+        });
+        let open = copy(&store, &[1, 3, 2], CopyFormat::Curl, false).unwrap();
+        assert_eq!((open.copied, open.skipped), (3, 0));
+        assert!(open.text.contains("{\"a\":1}"));
+        // Nobody can tell what is in there.
+        let hidden = copy(&store, &[1, 3, 2], CopyFormat::Curl, true).unwrap();
+        assert_eq!((hidden.copied, hidden.skipped), (2, 1));
+        let alone = copy(&store, &[3], CopyFormat::Curl, true).unwrap_err();
+        assert!(alone.contains("checked for secrets"), "{alone}");
     }
 
     #[test]

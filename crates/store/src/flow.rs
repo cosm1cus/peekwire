@@ -129,6 +129,13 @@ pub struct Content {
 
 impl RawContent {
     pub fn decode(self, limit: usize) -> Content {
+        // Answers without a body still name the encoding it would have.
+        if self.data.is_empty() {
+            return Content {
+                data: self.data,
+                note: ContentNote::Whole,
+            };
+        }
         let (note, mut data) = match decode(&self.data, &self.encoding, limit) {
             Ok(decoded) if decoded.truncated => (ContentNote::Cut, decoded.data),
             Ok(decoded) => (ContentNote::Whole, decoded.data),

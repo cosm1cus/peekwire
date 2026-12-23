@@ -353,6 +353,30 @@ fn content_that_a_har_file_leaves_out_is_missing() {
 }
 
 #[test]
+fn an_answer_without_a_body_misses_nothing() {
+    let store = Store::default();
+    let id = FlowId(1);
+    store.record(Event::Request {
+        id,
+        client: None,
+        method: "HEAD".into(),
+        uri: "https://a.b/".into(),
+        version: "HTTP/2.0".into(),
+        headers: vec![],
+    });
+    store.record(Event::Response {
+        id,
+        status: 200,
+        version: "HTTP/2.0".into(),
+        headers: vec![header("content-encoding", b"gzip")],
+        server: None,
+    });
+    let mut flow = store.read(1, Flow::clone).unwrap();
+    secret::hide(&mut flow);
+    assert!(!flow.response_body.is_partial());
+}
+
+#[test]
 fn nothing_secret_is_left_after_hiding() {
     let mut flows = flows(&traffic());
     for flow in &mut flows {
