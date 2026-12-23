@@ -12,6 +12,7 @@ mod connect;
 mod devices;
 mod event;
 mod guest;
+mod hang_up;
 mod held;
 mod hosts;
 mod identity;

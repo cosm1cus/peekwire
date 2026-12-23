@@ -136,7 +136,7 @@ where
                 // Inside a tunnel the server connection is already open.
                 let side = req.extensions().get_ref::<ServerSide>().cloned();
                 let side = side.filter(|_| self.shared.outside.is_some() && !is_elsewhere);
-                server = side.map(|side| side.start_use(Opened::Before));
+                server = side.as_ref().map(|side| side.start_use(Opened::Before));
                 if server.is_none() {
                     req.extensions().insert(slot.clone());
                 }
@@ -155,6 +155,9 @@ where
                 };
                 if server.is_none() {
                     server = slot.0.get().map(|side| side.start_use(Opened::During));
+                }
+                if let Some(side) = side.filter(|_| result.is_ok()) {
+                    side.note_answer();
                 }
                 match result {
                     Ok(res) => exchange.on_response(res).await.ok_or(Failure::Stopped),

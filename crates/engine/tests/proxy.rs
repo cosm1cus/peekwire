@@ -902,3 +902,106 @@ async fn hosts_that_an_application_keeps_rejecting_are_passed_on() {
     proxy.rejections.forget(&proxy.rejections.list()[0]);
     assert!(connect().await.is_err());
 }
+
+const EMPTY_ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+fn failure(event: &Event) -> Option<String> {
+    match event {
+        Event::Failed { error, .. } => Some(error.clone()),
+        _ => None,
+    }
+}
+
+/// Without a proxy, the application would see it and connect again.
+#[tokio::test]
+async fn a_server_that_closes_an_idle_connection_closes_that_of_the_application() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        read_head(&mut io).await;
+        io.write_all(EMPTY_ANSWER).await.unwrap();
+        io.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = io.shutdown().await;
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let head = timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let mut rest = Vec::new();
+    timeout(LIMIT, io.read_to_end(&mut rest))
+        .await
+        .expect("the connection stays open")
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&rest), "");
+    assert_eq!(proxy.events().iter().find_map(failure), None);
+}
+
+/// The request and the end of the connection may cross on their way.
+#[tokio::test]
+async fn a_used_connection_that_the_server_closes_is_not_answered_for_it() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        read_head(&mut io).await;
+        io.write_all(EMPTY_ANSWER).await.unwrap();
+        io.flush().await.unwrap();
+        read_head(&mut io).await;
+        let _ = io.shutdown().await;
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    io.write_all(request.as_bytes()).await.unwrap();
+    let mut rest = Vec::new();
+    // It may also be cut off without a word.
+    let _ = timeout(LIMIT, io.read_to_end(&mut rest)).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&rest), "");
+    proxy.wait_for(failure).await;
+}
+
+#[tokio::test]
+async fn a_server_that_never_answers_is_reported_to_the_application() {
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        read_head(&mut io).await;
+        let _ = io.shutdown().await;
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = timeout(LIMIT, io.read_to_end(&mut answer))
+        .await
+        .expect("the connection stays open");
+    let answer = String::from_utf8_lossy(&answer).to_ascii_lowercase();
+    assert!(answer.starts_with("http/1.1 502"), "{answer}");
+    assert!(answer.contains("connection: close"), "{answer}");
+    proxy.wait_for(failure).await;
+}
+
+#[tokio::test]
+async fn slow_applications_get_the_whole_answer_of_a_server_that_closes() {
+    const LENGTH: usize = 8 * 1024 * 1024;
+    let (origin, root) = tls_origin(&["http/1.1"], |mut io| async move {
+        read_head(&mut io).await;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {LENGTH}\r\n\r\n");
+        io.write_all(head.as_bytes()).await.unwrap();
+        io.write_all(&vec![7; LENGTH]).await.unwrap();
+        let _ = io.shutdown().await;
+    })
+    .await;
+    let proxy = TestProxy::start(vec![root]).await;
+    let mut io = proxy.tls(origin.port(), &["http/1.1"]).await;
+    let request = format!("GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n");
+    io.write_all(request.as_bytes()).await.unwrap();
+    timeout(LIMIT, read_head(&mut io)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut content = Vec::new();
+    let read = timeout(LIMIT, io.read_to_end(&mut content)).await;
+    read.expect("the connection stays open").unwrap();
+    assert_eq!(content.len(), LENGTH);
+}

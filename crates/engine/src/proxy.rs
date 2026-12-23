@@ -38,6 +38,7 @@ use crate::{
     connect::{Client, Connector, RequestConnector},
     devices::{AdmitLayer, Devices, Peer},
     event::{ClientId, Event, Recorder, TunnelReason},
+    hang_up::{FollowServer, ReportFailuresLayer},
     hosts::HostList,
     identity::{ClientIdentities, ServerTls},
     local::LocalPageLayer,
@@ -209,7 +210,7 @@ pub async fn start(
         HttpServer::auto(weak.clone()).service(Arc::new(pages(true).into_layer(answer.clone())));
 
     let relay = HttpMitmRelay::new(weak.clone()).with_http_middleware((
-        ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+        ReportFailuresLayer,
         MapResponseBodyLayer::new_boxed_streaming_body(),
         CaptureLayer {
             outside: Some(web_socket.clone().into_layer(outside.clone()).boxed()),
@@ -224,7 +225,7 @@ pub async fn start(
         io: IoForwardService::new(weak.clone()),
     };
     // What is inside a tunnel: TLS, then HTTP, then raw bytes.
-    let tunnelled = HttpPeekRouter::new(relay)
+    let tunnelled = HttpPeekRouter::new(FollowServer(relay))
         .with_peek_policy(AwaitRequest)
         .with_fallback(forward(TunnelReason::NotHttp));
     let tls = TlsIntercept {

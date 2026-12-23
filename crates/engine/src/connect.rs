@@ -67,6 +67,7 @@ pub(crate) fn target(target: Option<&ConnectorTarget>) -> Target {
 pub(crate) struct ServerSide {
     pub(crate) connection: Arc<ServerConnection>,
     used: Arc<AtomicBool>,
+    answered: Arc<AtomicBool>,
 }
 
 impl ServerSide {
@@ -74,7 +75,17 @@ impl ServerSide {
         Self {
             connection: Arc::new(connection),
             used: Arc::default(),
+            answered: Arc::default(),
         }
+    }
+
+    /// The server answered a request on this connection.
+    pub(crate) fn note_answer(&self) {
+        self.answered.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_answered(&self) -> bool {
+        self.answered.load(Ordering::Relaxed)
     }
 
     /// `first` tells how it was opened if no exchange used it yet.
