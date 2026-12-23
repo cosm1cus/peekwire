@@ -57,6 +57,9 @@ fn start(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let trust = session.clone();
     // Skipping hosts that refuse the certificate depends on this.
     thread::spawn(move || trust.trust());
+    // A crash leaves emulators with a proxy that is gone.
+    let android = session.clone();
+    thread::spawn(move || android.clear_android());
     let problem = session.settings_problem().map(str::to_owned);
     app.manage(session);
     open_window(app)?;

@@ -78,6 +78,8 @@ pub struct Session {
     system_proxy: SystemProxy,
     /// Connected emulators, and the port of the proxy that each looks for.
     android: Mutex<HashMap<String, u16>>,
+    /// Held while one is being connected.
+    connecting_android: Mutex<()>,
     /// The apps in them by their user ids, as far as they are known.
     android_apps: Mutex<HashMap<String, HashMap<u32, String>>>,
     /// Held while a device is asked for them.
@@ -112,13 +114,14 @@ struct Inner {
 
 impl Session {
     pub fn open(dir: PathBuf) -> Result<Self, Box<dyn Error>> {
-        let system_proxy = SystemProxy::new(&dir);
+        let (settings, problem) = Settings::load(&dir);
+        // Where the proxy was the last time.
+        let last = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
         // A crash without a guard, such as a power cut, leaves work to do here.
         // Failing must not keep the window closed: it offers to switch it off.
-        if let Err(error) = system_proxy.restore() {
+        if let Err(error) = SystemProxy::new(&dir).restore_from(last) {
             eprintln!("cannot restore the system proxy: {error}");
         }
-        let (settings, problem) = Settings::load(&dir);
         let rules = RuleBook::open(&dir, Arc::new(Rules::default()));
         let mut session = Self::new(dir, settings, rules, true)?;
         session.settings_problem = problem;
@@ -172,6 +175,7 @@ impl Session {
             saving: Mutex::default(),
             system_proxy: SystemProxy::new(&dir),
             android: Mutex::default(),
+            connecting_android: Mutex::default(),
             android_apps: Mutex::default(),
             asking_android: Mutex::default(),
             capture: Mutex::default(),
@@ -533,7 +537,11 @@ impl Session {
 
     pub fn set_system_proxy(&self, on: bool) -> Result<(), String> {
         if !on {
-            return self.system_proxy.restore().map_err(|e| e.to_string());
+            let restored = match self.proxy_addr() {
+                Ok(addr) => self.system_proxy.restore_from(addr),
+                Err(_) => self.system_proxy.restore(),
+            };
+            return restored.map_err(|e| e.to_string());
         }
         let addr = self.proxy_addr()?;
         let mut inner = self.lock();
@@ -633,6 +641,34 @@ mod tests {
             assert!(added.unwrap_err().contains("nothing can be saved"));
             assert_eq!(fs::read_to_string(&certificate).unwrap(), "old");
         }
+    }
+
+    /// As after a power cut.
+    #[test]
+    fn damaged_files_are_in_nobodys_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        // A port that no system proxy has, so that nothing is changed.
+        let settings = Settings {
+            port: 1,
+            ..Settings::default()
+        };
+        settings.save(dir.path()).unwrap();
+        fs::write(path("system-proxy.json"), [0; 300]).unwrap();
+        fs::create_dir(path("client-certs")).unwrap();
+        fs::write(path("client-certs/1.pem"), "from settings that are gone").unwrap();
+
+        let session = Session::open(dir.path().to_owned()).unwrap();
+        assert!(path("system-proxy.json.damaged").exists());
+        session.set_system_proxy(false).unwrap();
+
+        let pem = format!("{}{}", session.ca.cert_pem(), session.ca.key_pem());
+        fs::write(path("me.pem"), pem).unwrap();
+        let added = session.add_certificate(&path("me.pem"), "", "*".to_owned());
+        added.unwrap();
+        assert_eq!(session.settings().certificates[0].id, 2);
+        let old = fs::read_to_string(path("client-certs/1.pem")).unwrap();
+        assert_eq!(old, "from settings that are gone");
     }
 
     #[tokio::test]

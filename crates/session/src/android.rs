@@ -48,6 +48,7 @@ impl Session {
                 devices: vec![],
             });
         };
+        self.clear_android();
         let port = self.proxy_addr().ok().map(|addr| addr.port());
         let devices = android.devices().map_err(|e| e.to_string())?;
         let mut connected = self.connected();
@@ -81,8 +82,28 @@ impl Session {
         self.save()
     }
 
+    /// Take our proxy out of devices that kept it from an earlier time, or that
+    /// look for a port that is no longer ours.
+    pub fn clear_android(&self) {
+        // A device that is being connected looks like one of these.
+        let Ok(_connecting) = self.connecting_android.try_lock() else {
+            return;
+        };
+        let Some(android) = self.find_android() else {
+            return;
+        };
+        let port = self.proxy_addr().ok().map(|addr| addr.port());
+        let connected = self.connected().clone();
+        let is_connected = |serial: &str| port.is_some() && connected.get(serial).copied() == port;
+        if let Err(error) = android.clear_leftovers(&self.dir, is_connected) {
+            eprintln!("cannot disconnect an Android device: {error}");
+        }
+    }
+
     /// Start a device if needed and connect it. May take minutes.
     pub fn open_android(&self, name: &str) -> Result<(), String> {
+        let connecting = self.connecting_android.lock();
+        let _connecting = connecting.unwrap_or_else(PoisonError::into_inner);
         let launcher = self.launcher()?;
         let serial = self.need_android()?.open(name, &launcher);
         let serial = serial.map_err(|e| e.to_string())?;

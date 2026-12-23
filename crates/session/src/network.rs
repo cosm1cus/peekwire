@@ -145,12 +145,18 @@ impl Session {
         self.check_saving()?;
         let pem = read_certificate(path, password).map_err(|e| e.to_string())?;
         ClientIdentity::from_pem(&hosts, &pem).map_err(|e| e.to_string())?;
+        let folder = self.dir.join(CERTIFICATES);
         let id = {
             let inner = self.lock();
             let ids = inner.settings.certificates.iter().map(|c| c.id);
-            ids.max().unwrap_or(0) + 1
+            let mut id = ids.max().unwrap_or(0) + 1;
+            // Settings that were damaged leave files that nobody knows of.
+            while folder.join(pem_file(id)).exists() {
+                id += 1;
+            }
+            id
         };
-        save_secret(&self.dir.join(CERTIFICATES), &pem_file(id), Some(&pem))
+        save_secret(&folder, &pem_file(id), Some(&pem))
             .map_err(|e| format!("cannot save the certificate: {e}"))?;
         let name = path.file_name().unwrap_or_default();
         self.lock().settings.certificates.push(CertificateSettings {
