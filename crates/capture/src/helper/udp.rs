@@ -6,12 +6,15 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    time::Duration,
 };
 
-use tokio::{net::UdpSocket, sync::mpsc, task::AbortHandle};
+use tokio::{net::UdpSocket, sync::mpsc, task::AbortHandle, time::sleep};
 
 /// Datagrams that wait for a slow program. More are dropped, as any network does.
 const QUEUE: usize = 1024;
+/// After an error.
+const REST: Duration = Duration::from_millis(5);
 
 type Answers = Arc<Mutex<HashMap<(IpAddr, u16), mpsc::Sender<Vec<u8>>>>>;
 
@@ -103,8 +106,9 @@ async fn read(socket: Arc<UdpSocket>, answers: Answers) {
     let mut buffer = vec![0; 65536];
     loop {
         let Ok((length, server)) = socket.recv_from(&mut buffer).await else {
-            // Windows tells here that an earlier datagram was refused.
-            tokio::task::yield_now().await;
+            // Windows tells here that an earlier datagram was refused. Without
+            // the network, it fails each time.
+            sleep(REST).await;
             continue;
         };
         // Like most routers, this only lets those in that were written to.
