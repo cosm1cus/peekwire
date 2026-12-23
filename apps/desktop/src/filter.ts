@@ -44,6 +44,7 @@ const CATEGORIES: Record<Category, Test> = {
  * Terms are separated by spaces and must all apply. `-` in front excludes.
  * `status:4xx`, `method:post`, `host:`, `path:`, `app:`, `type:` and `op:` (the
  * GraphQL operation) look at one column, anything else at the whole row.
+ * `host:=` names the whole host.
  */
 export function compile(query: Query): Test {
   const tests: Test[] = [];
@@ -66,13 +67,14 @@ function compileTerm(term: string): Test | null {
     return term === "" ? null : (f) => rowIncludes(f, term);
   }
   // Still being typed.
-  if (value === "") return null;
+  if (value === "" || (field === "host" && value === "=")) return null;
   switch (field) {
     case "status":
       return (f) => statusMatches(f.status, value);
     case "method":
       return (f) => f.method.toLowerCase() === value;
     case "host":
+      if (value.startsWith("=")) return (f) => f.host.toLowerCase() === value.slice(1);
       return (f) => f.host.toLowerCase().includes(value);
     case "path":
       return (f) => pathOf(f).toLowerCase().includes(value);

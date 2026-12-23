@@ -350,7 +350,7 @@ export function App({ backend }: { backend: Backend }) {
       [
         "Hide this host",
         () =>
-          traffic.setQuery({ ...view.query, text: `${view.query.text} -host:${host}`.trim() }),
+          traffic.setQuery({ ...view.query, text: `${view.query.text} -host:=${host}`.trim() }),
       ],
       "line",
       ["Let AI see this host…", () => letAiSee([host])],

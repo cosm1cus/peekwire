@@ -15,7 +15,8 @@ const CATEGORIES: [Category, string][] = [
 
 const FILTER_HELP = `Every word must be found somewhere in the row.
 -word leaves rows out.
-status:4xx  method:post  host:  path:  app:  type:  op:  look at one column.`;
+status:4xx  method:post  host:  path:  app:  type:  op:  look at one column.
+host:=example.com leaves out api.example.com.`;
 
 interface Props {
   backend: Backend;
