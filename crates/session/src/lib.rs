@@ -49,6 +49,10 @@ const MAX_ACTIONS: usize = 500;
 const MAX_LOG: u64 = 5 * 1024 * 1024;
 const LOG_FILE: &str = "ai-log.jsonl";
 
+/// Before the name of a program of this computer whose connections were
+/// redirected to us, unlike those of an app in an emulator.
+const PROGRAM: &str = "program/";
+
 /// Everything that lives as long as the window: the proxy, what it recorded,
 /// and the state of the operating system around it.
 pub struct Session {
@@ -256,6 +260,9 @@ impl Session {
                     .and_then(|session| session.device_name(addr.ip()));
                 match (name, guest.clone(), session) {
                     (Some(name), ..) => set_name(name),
+                    (_, Some(guest), _) if guest.starts_with(PROGRAM) => {
+                        set_name(guest[PROGRAM.len()..].to_owned());
+                    }
                     (_, Some(guest), Some(session)) => {
                         // Asking the emulator takes a moment.
                         match session.known_android_app(&guest) {

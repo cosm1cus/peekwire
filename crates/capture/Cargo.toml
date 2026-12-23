@@ -1,0 +1,18 @@
+[package]
+name = "peekwire-capture"
+description = "Hands the connections of one Windows program to PeekWire, even if it ignores a proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ipstack = "1"
+netstat2 = "0.11"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+wintun = "0.5"
+
+[lints]
+workspace = true
