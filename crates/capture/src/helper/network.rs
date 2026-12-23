@@ -38,6 +38,12 @@ impl Network {
         self.ipv4.is_none() && self.ipv6.is_none()
     }
 
+    #[cfg(test)]
+    pub fn with_way(mut self, name: &str) -> Self {
+        self.ways.insert((name.to_owned(), true));
+        self
+    }
+
     pub async fn wait_for_change(&self) {
         let mut changes = 0;
         // Adapters come and go for a moment, for example after sleep.

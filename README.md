@@ -24,6 +24,7 @@ See the [plan](docs/PLAN.md) and the [research](docs/RESEARCH.md) (in Ukrainian)
 - Shows the traffic of [phones](#phones) and other devices on your network.
 - Starts a [browser or a terminal](#one-browser-or-terminal) that goes through it, while the rest of
   the computer stays as it is.
+- On Windows, sees [running programs](#running-programs) that ignore a proxy.
 - Turns the system proxy on, and back to what it was when you close the app or it crashes.
 - Shows which app sent each request, and where its time went: DNS, connect, TLS, waiting.
 - Filters by text, status, method, host, path, app and type, such as `status:4xx -image`.
@@ -55,6 +56,24 @@ In the terminal, `curl`, Git, Python, Node.js 24, Deno, Cargo, pip, npm and most
 without settings. For a terminal that is already open, copy the line from the same menu. Java and
 PowerShell's own web commands only accept a certificate that the system trusts. The Python that comes
 with macOS ignores the setting for certificates: use another one, such as from Homebrew.
+
+## Running programs
+
+Some programs ignore the system proxy. On Windows, choose **Start, Running programs**, tick them and
+turn the switch on. Windows asks for your permission each time. Then restart those programs, because
+only their new connections are seen.
+
+While this is on, all connections of the computer go through a network adapter that PeekWire makes
+with [Wintun](https://www.wintun.net/). It passes those of other programs on to their servers. The
+adapter disappears when you turn this off, close PeekWire, or it crashes. Good to know:
+
+- The chosen programs have to trust the certificate of PeekWire, so trust it first. Programs that
+  accept only their own certificate cannot be read.
+- Connections may be interrupted for a moment when this is turned on or off, and when the network
+  changes. After that, PeekWire sets everything up again.
+- `ping` gets no answers while this is on. HTTP/3 of the chosen programs is refused, so that they
+  use HTTP/2, which PeekWire can read.
+- Windows on ARM is not supported.
 
 ## Android emulator
 
@@ -216,3 +235,6 @@ gh workflow run ci.yml --ref <branch> -f os=ubuntu-latest -f times=5 \
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+PeekWire for Windows contains `wintun.dll` by WireGuard LLC, unchanged and under
+[its own license](crates/capture/wintun/LICENSE.txt).

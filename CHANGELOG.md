@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Running programs on Windows: choose programs that ignore a proxy, and PeekWire sees their traffic.
+  Windows asks for permission each time. The other programs go on as before.
+
 ## 0.5.0 (2026-12-23)
 
 - Android emulator: PeekWire starts it, adds its certificate to those of the system and redirects

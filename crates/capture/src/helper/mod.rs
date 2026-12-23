@@ -205,4 +205,33 @@ mod tests {
         drop(loaded);
         let _ = dir.close();
     }
+
+    /// Needs the rights of an administrator and changes the network for some
+    /// seconds.
+    #[test]
+    #[ignore = "changes the network"]
+    fn everything_is_set_up_anew_after_a_change() {
+        let connect = || {
+            let stream = TcpStream::connect("example.com:80").unwrap();
+            stream.local_addr().unwrap().ip()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wintun.dll");
+        fs::write(&path, WINTUN).unwrap();
+        let (_file, library) = load(&path).unwrap();
+        let wanted = Arc::default();
+        let usual = connect();
+        for _ in 0..3 {
+            // Looks as if the VPN had just ended.
+            let network = Network::look().with_way("VPN");
+            let mut address = None;
+            round(&library, network, &wanted, || {
+                address = Some(thread::spawn(connect));
+                Ok(())
+            })
+            .unwrap();
+            assert!(adapter::is_ours(address.unwrap().join().unwrap()));
+            assert_eq!(connect(), usual);
+        }
+    }
 }
