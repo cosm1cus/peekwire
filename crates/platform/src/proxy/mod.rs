@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -8,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::PlatformError;
+use crate::{PlatformError, at_login::AtLogin};
 
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -30,13 +32,28 @@ struct Saved {
 /// if PeekWire was killed.
 pub struct SystemProxy {
     saved: PathBuf,
+    at_login: AtLogin,
 }
 
 impl SystemProxy {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             saved: data_dir.join(SAVED_FILE),
+            at_login: AtLogin::new(data_dir),
         }
+    }
+
+    /// Have the system run this program with `args` when the user signs in the
+    /// next time, unless the settings are put back before. It should call
+    /// [`restore_from`](Self::restore_from).
+    ///
+    /// After a power cut nothing else would do that.
+    pub fn restore_at_login(&self, args: &[&OsStr]) -> io::Result<()> {
+        self.at_login.set(args)
+    }
+
+    pub fn forget_login(&self) -> io::Result<()> {
+        self.at_login.clear()
     }
 
     pub fn enable(&self, addr: SocketAddr) -> Result<(), PlatformError> {
@@ -77,6 +94,13 @@ impl SystemProxy {
     }
 
     fn put_back(&self, last: Option<SocketAddr>) -> Result<(), PlatformError> {
+        self.put_back_settings(last)?;
+        // If it stays, it finds nothing to do and is gone after that.
+        let _ = self.at_login.clear();
+        Ok(())
+    }
+
+    fn put_back_settings(&self, last: Option<SocketAddr>) -> Result<(), PlatformError> {
         let Some(text) = read(&self.saved)? else {
             return self.finish();
         };

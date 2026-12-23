@@ -33,6 +33,9 @@ pub struct Settings {
     pub schemas: Vec<PathBuf>,
     /// Where the Android SDK is, if not in one of the usual places.
     pub android_sdk: Option<PathBuf>,
+    /// Whether the system proxy is also put back at the next sign-in, if
+    /// PeekWire could not do it before.
+    pub restore_at_login: bool,
     /// Programs to capture, by the names of their files.
     pub captured: Vec<String>,
 }
@@ -143,6 +146,7 @@ impl Default for Settings {
             certificates: Vec::new(),
             schemas: Vec::new(),
             android_sdk: None,
+            restore_at_login: false,
             captured: Vec::new(),
         }
     }

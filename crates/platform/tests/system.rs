@@ -7,6 +7,7 @@
 //! CI does that on machines made for one run.
 
 use std::{
+    ffi::OsStr,
     net::SocketAddr,
     path::Path,
     process::Command,
@@ -111,6 +112,93 @@ fn a_killed_application_leaves_no_proxy_behind() {
     app.wait().unwrap();
     wait(|| !proxy.is_enabled(addr()));
     wait(|| dir.path().read_dir().unwrap().count() == 0);
+}
+
+/// As after a power cut: neither the application nor its guard is left.
+#[test]
+#[ignore = "changes the system proxy and what runs at the sign-in"]
+fn the_next_login_puts_the_proxy_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("my $data 100%");
+    let proxy = SystemProxy::new(&dir);
+    let args = ["--ignored", "--exact", "login_process"].map(OsStr::new);
+    let args = [&args[..], &[dir.as_os_str()]].concat();
+
+    proxy.enable(addr()).unwrap();
+    proxy.restore_at_login(&args).unwrap();
+    assert!(login::entry().is_some());
+    proxy.restore().unwrap();
+    assert_eq!(login::entry(), None, "nothing is left to do");
+
+    proxy.enable(addr()).unwrap();
+    proxy.restore_at_login(&args).unwrap();
+    login::run(&login::entry().unwrap());
+    wait(|| !proxy.is_enabled(addr()));
+    wait(|| login::entry().is_none());
+    wait(|| dir.read_dir().unwrap().count() == 0);
+}
+
+/// Not a test of its own: what runs at the sign-in in the test above.
+#[test]
+#[ignore = "started by another test"]
+fn login_process() {
+    let dir = std::env::args_os().next_back().unwrap();
+    if Path::new(&dir).is_absolute() {
+        SystemProxy::new(dir.as_ref()).restore_from(addr()).unwrap();
+    }
+}
+
+/// What the system does with the entry, as far as that works without signing in.
+#[cfg(windows)]
+mod login {
+    use std::{os::windows::process::CommandExt, process::Command};
+
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce";
+
+    /// Its command.
+    pub fn entry() -> Option<String> {
+        let output = Command::new("reg").args(["query", KEY]).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let line = text
+            .lines()
+            .find(|line| line.contains("peekwire-restore"))?;
+        Some(line.split_once("REG_SZ")?.1.trim().to_owned())
+    }
+
+    pub fn run(command: &str) {
+        // Windows deletes it first, but the program copes if it is still there.
+        let program = command.split('"').nth(1).unwrap();
+        let args = command.split_once("\" ").unwrap().1;
+        let status = Command::new(program).raw_arg(args).status();
+        assert!(status.unwrap().success());
+    }
+}
+
+#[cfg(unix)]
+mod login {
+    use std::{fs, path::PathBuf, process::Command};
+
+    /// Its file.
+    pub fn entry() -> Option<PathBuf> {
+        let folder = if cfg!(target_os = "macos") {
+            "Library/LaunchAgents"
+        } else {
+            ".config/autostart"
+        };
+        let folder = std::env::home_dir().unwrap().join(folder);
+        let mut files = fs::read_dir(folder).ok()?.map(|file| file.unwrap().path());
+        files.find(|file| file.to_string_lossy().contains("peekwire-restore"))
+    }
+
+    pub fn run(file: &std::path::Path) {
+        let command = if cfg!(target_os = "macos") {
+            ["launchctl", "load"]
+        } else {
+            ["gio", "launch"]
+        };
+        let status = Command::new(command[0]).arg(command[1]).arg(file).status();
+        assert!(status.unwrap().success());
+    }
 }
 
 fn helper(role: &str, dir: &Path) -> Command {

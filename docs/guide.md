@@ -19,7 +19,10 @@ How to see and change traffic with PeekWire. Back to the [README](../README.md).
    Your system asks you to confirm. You can remove it in the settings at any time.
 2. **Turn on System proxy.** Programs that follow the settings of the system now go through PeekWire.
    When you close it, the setting goes back to what it was, also after a crash. After a power cut,
-   it goes back when you open PeekWire again. Until then, those programs have no internet.
+   it goes back when you open PeekWire again. Until then, those programs have no internet. If you turn
+   on **Put the old settings back after a power cut** in the settings, it goes back when you sign in.
+   For that, PeekWire adds one command to those that run at the sign-in, only while the system proxy
+   is on. The command removes itself.
 
 You can do without both: [start one browser or terminal](#one-browser-or-terminal) instead.
 

@@ -363,6 +363,8 @@ export interface Status {
   upstream: string | null;
   systemProxy: boolean;
   systemProxySupported: boolean;
+  /** After a power cut, the system proxy is put back at the next sign-in. */
+  restoreAtLogin: boolean;
   captureSupported: boolean;
   certificatePath: string;
   /** What can be started through the proxy. */
@@ -429,6 +431,7 @@ export interface Backend {
   status(): Promise<Status>;
   certificateTrust(): Promise<Trust>;
   setSystemProxy(on: boolean): Promise<void>;
+  setRestoreAtLogin(on: boolean): Promise<void>;
   /** Start a program that goes through PeekWire. */
   openBrowser(id: string): Promise<void>;
   openTerminal(): Promise<void>;
@@ -515,6 +518,7 @@ const tauri: Backend = {
   status: () => invoke("status"),
   certificateTrust: () => invoke("certificate_trust"),
   setSystemProxy: (on) => invoke("set_system_proxy", { on }),
+  setRestoreAtLogin: (on) => invoke("set_restore_at_login", { on }),
   openBrowser: (id) => invoke("open_browser", { id }),
   openTerminal: () => invoke("open_terminal"),
   copyTerminalLine: (shell) => invoke("copy_terminal_line", { shell }),

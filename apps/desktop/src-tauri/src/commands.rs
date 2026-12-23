@@ -164,6 +164,8 @@ pub struct Status {
     upstream: Option<String>,
     system_proxy: bool,
     system_proxy_supported: bool,
+    /// The system proxy is also put back at the next sign-in.
+    restore_at_login: bool,
     capture_supported: bool,
     certificate_path: String,
     /// What can be started through the proxy.
@@ -220,6 +222,7 @@ pub async fn status(app: App<'_>) -> Result<Status, String> {
                 .map(|upstream| format!("{}:{}", upstream.host, upstream.port)),
             system_proxy: app.is_system_proxy(),
             system_proxy_supported: SystemProxy::is_supported(),
+            restore_at_login: settings.restore_at_login,
             capture_supported: Session::CAN_CAPTURE,
             certificate_path: app.dir.join("ca.pem").display().to_string(),
             browsers: platform::browsers(),
@@ -253,6 +256,11 @@ pub async fn remove_certificate(app: App<'_>) -> Result<(), String> {
 #[tauri::command]
 pub async fn set_system_proxy(app: App<'_>, on: bool) -> Result<(), String> {
     blocking(&app, move |app| app.set_system_proxy(on)).await
+}
+
+#[tauri::command]
+pub async fn set_restore_at_login(app: App<'_>, on: bool) -> Result<(), String> {
+    blocking(&app, move |app| app.set_restore_at_login(on)).await
 }
 
 /// Open a browser whose traffic goes through the proxy.

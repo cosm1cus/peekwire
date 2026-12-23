@@ -214,7 +214,7 @@ jobs:
       - name: System proxy
         run: >-
           ${{ matrix.session }} cargo test --locked -p peekwire-platform --test system --
-          --ignored --test-threads 1 --skip helper --skip trust
+          --ignored --test-threads 1 --skip _process --skip trust
       - name: System proxy on KDE
         if: matrix.os == 'ubuntu-latest'
         env:
@@ -223,7 +223,7 @@ jobs:
         run: |
           mkdir -p ~/.config
           dbus-run-session -- cargo test --locked -p peekwire-platform --test system -- \
-            --ignored --test-threads 1 the_system_proxy a_killed
+            --ignored --test-threads 1 the_system_proxy a_killed the_next_login
           cat ~/.config/kioslaverc
       - name: Certificate, installed and removed
         if: matrix.os == 'ubuntu-latest'

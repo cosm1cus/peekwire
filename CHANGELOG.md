@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New setting: after a power cut, put the old proxy settings back when you sign in, without opening
+  PeekWire. Off unless you turn it on.
+
 ## 0.6.0 (2026-12-23)
 
 The first public release.
