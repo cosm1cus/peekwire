@@ -10,6 +10,7 @@ import {
   formatHeaders,
   hexLine,
   isText,
+  keepBreaks,
   parseHeaders,
   prettyJson,
   size,
@@ -225,6 +226,22 @@ test("headers are edited as text", () => {
   });
   expect(parseHeaders("a: b\nno colon\n: c").wrong).toBe(2);
   expect(formatHeaders([["A", "b"]])).toBe("A: b");
+});
+
+test("an edited body keeps its line breaks", () => {
+  // Each edit begins with what the one before it left.
+  const edit = (before: string, change: (shown: string) => string, original = before) =>
+    keepBreaks(change(before.replace(/\r\n?/g, "\n")), before, original);
+  const form = "--x\r\nContent-Type: text/plain\r\n\r\none\ntwo\r\n--x--\r\n";
+  expect(edit(form, (shown) => shown)).toBe(form);
+  expect(edit(form, (shown) => shown.replace("two", "2"))).toBe(form.replace("two", "2"));
+  expect(edit(form, (shown) => shown.replace("text/plain", "a\nb: c"))).toBe(form.replace("text/plain", "a\r\nb: c"));
+  expect(edit(form, (shown) => shown.slice(0, -1))).toBe(form.slice(0, -2));
+  expect(edit(form, (shown) => `\n${shown}`)).toBe(`\r\n${form}`);
+  expect(edit("a\r\n\r\nb", () => "a\nb")).toBe("a\r\nb");
+  expect(edit("a\rb", (shown) => `${shown}c`)).toBe("a\rbc");
+  expect(edit("", () => "a\nb", form)).toBe("a\r\nb");
+  expect(edit("a\nb", (shown) => `${shown}\nc`)).toBe("a\nb\nc");
 });
 
 test("opened files are listed and can be chosen", () => {

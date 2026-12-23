@@ -135,6 +135,34 @@ export function hexLine(data: Uint8Array, line: number): { offset: string; hex: 
   };
 }
 
+/**
+ * An edited text with the line breaks it had. A text box makes \n of every
+ * \r\n, but a form with several parts cannot be read without them. New lines
+ * end like those of `original`.
+ */
+export function keepBreaks(edited: string, before: string, original: string): string {
+  let [start, same] = [0, 0];
+  while (start < before.length && same < edited.length) {
+    const isBreak = before[start] === "\r";
+    if (edited[same] !== (isBreak ? "\n" : before[start])) break;
+    start += isBreak && before[start + 1] === "\n" ? 2 : 1;
+    same++;
+  }
+  let [end, last] = [before.length, edited.length];
+  while (end > start && last > same) {
+    const isPair = before[end - 1] === "\n" && before[end - 2] === "\r";
+    if (edited[last - 1] !== (before[end - 1] === "\r" ? "\n" : before[end - 1])) break;
+    end -= isPair ? 2 : 1;
+    last--;
+  }
+  const changed = edited.slice(same, last);
+  return (
+    before.slice(0, start) +
+    (original.includes("\r\n") ? changed.replace(/\n/g, "\r\n") : changed) +
+    before.slice(end)
+  );
+}
+
 /** One header per line. */
 export const formatHeaders = (headers: [string, string][]) =>
   headers.map(([name, value]) => `${name}: ${value}`).join("\n");

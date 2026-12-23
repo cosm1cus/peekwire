@@ -1,7 +1,7 @@
 import { type ClipboardEvent, useEffect, useRef, useState } from "react";
 import type { Backend, Draft } from "./api";
 import { type FromCurl, parseCurl } from "./curl";
-import { formatHeaders, parseHeaders } from "./format";
+import { formatHeaders, keepBreaks, parseHeaders } from "./format";
 
 interface Props {
   backend: Backend;
@@ -30,6 +30,8 @@ export function Composer({ backend, from, pasted, onSent, onClose }: Props) {
   const [draft, setDraft] = useState<Draft | null>(
     from === null ? (pasted?.draft ?? lastNew) : null,
   );
+  /** The body before it was edited. */
+  const [original, setOriginal] = useState(draft?.body ?? "");
   const [headers, setHeaders] = useState(() => formatHeaders(draft?.headers ?? []));
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -54,6 +56,7 @@ export function Composer({ backend, from, pasted, onSent, onClose }: Props) {
     backend.draft(from).then(
       (found) => {
         setDraft(found);
+        setOriginal(found.body ?? "");
         setHeaders(formatHeaders(found.headers));
       },
       (reason) => setError(String(reason)),
@@ -65,6 +68,7 @@ export function Composer({ backend, from, pasted, onSent, onClose }: Props) {
 
   const fill = (next: Draft) => {
     setDraft(next);
+    setOriginal(next.body ?? "");
     setHeaders(formatHeaders(next.headers));
   };
   const onPaste = (event: ClipboardEvent) => {
@@ -192,7 +196,9 @@ export function Composer({ backend, from, pasted, onSent, onClose }: Props) {
                   rows={9}
                   spellCheck={false}
                   value={draft.body}
-                  onChange={(event) => change({ body: event.target.value })}
+                  onChange={(event) =>
+                    change({ body: keepBreaks(event.target.value, draft.body ?? "", original) })
+                  }
                 />
               </label>
             )}

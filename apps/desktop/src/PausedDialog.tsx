@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Backend, Paused, PausedEdits, PausedMessage } from "./api";
-import { formatHeaders, parseHeaders } from "./format";
+import { formatHeaders, keepBreaks, parseHeaders } from "./format";
 
 interface Props {
   backend: Backend;
@@ -91,6 +91,7 @@ function Message({ backend, paused, gone, others, onDone, onClose }: MessageProp
     }
   };
 
+  const body = original?.body ?? null;
   const status = edits.status ?? original?.status ?? 0;
   return (
     <form
@@ -154,7 +155,7 @@ function Message({ backend, paused, gone, others, onDone, onClose }: MessageProp
               Line {parsed.wrong} needs a name and a colon, such as Accept: text/html
             </p>
           )}
-          {original.body === null ? (
+          {body === null ? (
             <p>The body is binary or very large, so it stays as it is.</p>
           ) : (
             <label>
@@ -162,8 +163,10 @@ function Message({ backend, paused, gone, others, onDone, onClose }: MessageProp
               <textarea
                 rows={10}
                 spellCheck={false}
-                value={edits.body ?? original.body}
-                onChange={(event) => change({ body: event.target.value })}
+                value={edits.body ?? body}
+                onChange={(event) => 
+                  change({ body: keepBreaks(event.target.value, edits.body ?? body, body) })
+                }
               />
             </label>
           )}
