@@ -141,7 +141,35 @@ impl Launcher<'_> {
 
 fn quoted(text: &str, shell: Shell) -> String {
     match shell {
-        Shell::PowerShell => format!("'{}'", text.replace('\'', "''")),
+        // It takes the typographic ones for the plain one.
+        Shell::PowerShell => {
+            let mut quoted = String::from("'");
+            for letter in text.chars() {
+                quoted.push(letter);
+                if matches!(letter, '\'' | '\u{2018}'..='\u{201b}') {
+                    quoted.push(letter);
+                }
+            }
+            quoted + "'"
+        }
         Shell::Posix => format!("'{}'", text.replace('\'', r"'\''")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apostrophes_do_not_end_a_text() {
+        let name = "it's Дем\u{2019}ян \u{2018}\u{201a}\u{201b}";
+        assert_eq!(
+            quoted(name, Shell::PowerShell),
+            "'it''s Дем\u{2019}\u{2019}ян \u{2018}\u{2018}\u{201a}\u{201a}\u{201b}\u{201b}'"
+        );
+        assert_eq!(
+            quoted(name, Shell::Posix),
+            "'it'\\''s Дем\u{2019}ян \u{2018}\u{201a}\u{201b}'"
+        );
     }
 }

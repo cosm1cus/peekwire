@@ -149,6 +149,25 @@ async fn an_open_terminal_accepts_the_line() {
     assert!(text.contains(ANSWER), "{text}{errors}");
 }
 
+/// PowerShell also ends a text at the apostrophe that many names are written with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typographic_apostrophe_does_not_break_the_line() {
+    let around = Around::new().await;
+    let mut launcher = around.launcher();
+    launcher.dir = around.dir.path().join("Дем\u{2019}ян");
+    let (name, shell, option) = if cfg!(windows) {
+        ("powershell", Shell::PowerShell, "-Command")
+    } else {
+        ("sh", Shell::Posix, "-c")
+    };
+    let mut command = Command::new(name);
+    command.args([option, &launcher.line_for(shell).unwrap()]);
+    let output = run(command).await.unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("goes through PeekWire at"), "{errors}");
+}
+
 /// Every browser on this computer, without a window.
 #[tokio::test(flavor = "multi_thread")]
 async fn browsers_accept_the_certificate() {
