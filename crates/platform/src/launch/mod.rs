@@ -57,7 +57,7 @@ fn start(mut command: Command) -> Result<(), PlatformError> {
 }
 
 /// An AppImage brings its own libraries, which other programs must not use.
-fn leave_app_image(command: &mut Command) {
+pub(crate) fn leave_app_image(command: &mut Command) {
     let Some(image) = env::var_os("APPDIR").filter(|dir| !dir.is_empty()) else {
         return;
     };

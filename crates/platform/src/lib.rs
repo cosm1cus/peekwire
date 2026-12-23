@@ -40,14 +40,13 @@ pub enum PlatformError {
 #[cfg(unix)]
 fn run(program: &str, args: &[&str]) -> Result<String, PlatformError> {
     let command = || format!("{program} {}", args.first().unwrap_or(&""));
-    let output = std::process::Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| PlatformError::Command {
-            command: command(),
-            message: e.to_string(),
-        })?;
+    let mut started = std::process::Command::new(program);
+    started.args(args).env("LC_ALL", "C");
+    launch::leave_app_image(&mut started);
+    let output = started.output().map_err(|e| PlatformError::Command {
+        command: command(),
+        message: e.to_string(),
+    })?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
