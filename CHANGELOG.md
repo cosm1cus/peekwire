@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-23)
 
 - `peekwire-cli`: PeekWire without a window. Runs a command with the same rules as in the window,
   lists and saves its requests, and can fail a build if one failed. Also keeps a proxy with MCP open,
