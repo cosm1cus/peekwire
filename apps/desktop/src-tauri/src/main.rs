@@ -16,6 +16,7 @@ use std::{
 use peekwire_capture::{HELPER_ARG, run_helper};
 use peekwire_session::{GUARD_ARG, Session};
 use tauri::{App, Manager, RunEvent, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 /// Replaces the usual data folder, for tests and for running a second copy.
 const DATA_DIR_VAR: &str = "PEEKWIRE_DATA_DIR";
@@ -41,6 +42,30 @@ fn open_window(app: &App) -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+fn start(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = match env::var_os(DATA_DIR_VAR) {
+        Some(dir) => PathBuf::from(dir),
+        None => app.path().app_data_dir()?,
+    };
+    let session = Arc::new(Session::open(dir)?);
+    tauri::async_runtime::block_on(async {
+        session.start_proxy().await;
+        session.start_ai().await;
+    });
+    let trust = session.clone();
+    // Skipping hosts that refuse the certificate depends on this.
+    thread::spawn(move || trust.trust());
+    let problem = session.settings_problem().map(str::to_owned);
+    app.manage(session);
+    open_window(app)?;
+    if let Some(problem) = problem {
+        let text = format!("PeekWire starts with default settings, because {problem}");
+        let message = app.dialog().message(text).title("PeekWire");
+        message.kind(MessageDialogKind::Warning).show(|_| {});
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -75,20 +100,16 @@ fn main() -> ExitCode {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let dir = match env::var_os(DATA_DIR_VAR) {
-                Some(dir) => PathBuf::from(dir),
-                None => app.path().app_data_dir()?,
-            };
-            let session = Arc::new(Session::open(dir)?);
-            tauri::async_runtime::block_on(async {
-                session.start_proxy().await;
-                session.start_ai().await;
-            });
-            let trust = session.clone();
-            // Skipping hosts that refuse the certificate depends on this.
-            thread::spawn(move || trust.trust());
-            app.manage(session);
-            open_window(app)?;
+            if let Err(error) = start(app) {
+                // Returned from here, it would only reach a console that an
+                // installed PeekWire does not have.
+                eprintln!("PeekWire cannot start: {error}");
+                let handle = app.handle().clone();
+                let message = app.dialog().message(error.to_string());
+                let message = message.title("PeekWire cannot start");
+                let message = message.kind(MessageDialogKind::Error);
+                message.show(move |_| handle.exit(1));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -160,7 +181,9 @@ fn main() -> ExitCode {
         Ok(app) => {
             app.run(|app, event| {
                 if let RunEvent::Exit = event {
-                    let session = app.state::<Arc<Session>>();
+                    let Some(session) = app.try_state::<Arc<Session>>() else {
+                        return;
+                    };
                     let _ = session.set_system_proxy(false);
                     let _ = session.set_capture(false);
                     session.disconnect_android();
