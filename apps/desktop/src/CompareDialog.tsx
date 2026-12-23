@@ -115,20 +115,22 @@ function Rows({ pairs }: { pairs: Pair[] }) {
   );
 }
 
-/** A body as text, or why there is none. */
-type Read = { text: string; isJson: boolean } | { data: Uint8Array };
+/** A body, as text if it is one. `cut` if this is only its beginning. */
+type Read = { cut: boolean } & ({ text: string; isJson: boolean } | { data: Uint8Array });
 
 async function read(backend: Backend, flow: FlowDetail, request: boolean): Promise<Read> {
   const special = await backend.view(flow.id, request, null).catch(() => null);
   if (special?.kind === "messages" && special.messages.length > 0) {
     const text = special.messages.map(({ text }) => prettyJson(text) ?? text).join("\n\n");
-    return { text, isJson: true };
+    return { text, isJson: true, cut: special.cut };
   }
-  const { data } = await backend.body(flow.id, request, MAX_BODY);
-  if (!isText(data)) return { data };
+  const { data, note } = await backend.body(flow.id, request, MAX_BODY);
+  // Unpacked, a body can be much longer than what was kept of it.
+  const cut = note === "cut";
+  if (!isText(data)) return { data, cut };
   const text = new TextDecoder().decode(data);
   const pretty = /^\s*[[{]/.test(text) ? prettyJson(text) : null;
-  return { text: pretty ?? text, isJson: pretty !== null };
+  return { text: pretty ?? text, isJson: pretty !== null, cut };
 }
 
 interface BodiesProps {
@@ -155,7 +157,8 @@ function Bodies({ backend, flows, request, showSame }: BodiesProps) {
   if (error) return <p className="same">{error}</p>;
   if (!bodies) return null;
   const infos = [a, b].map((flow) => (request ? flow.requestBody : flow.responseBody));
-  const note = infos.some(isCut) && "Only the beginning of long bodies is compared.";
+  const isPart = infos.some(isCut) || bodies.some(({ cut }) => cut);
+  const note = isPart && "Only the beginning of long bodies is compared.";
   const [first, second] = bodies;
   if ("text" in first && "text" in second) {
     if (first.text === second.text) {
@@ -187,7 +190,7 @@ function Bodies({ backend, flows, request, showSame }: BodiesProps) {
   );
 }
 
-const isCut = (info: BodyInfo) => info.partial || info.evicted || info.kept > MAX_BODY;
+const isCut = (info: BodyInfo) => info.partial || info.evicted;
 
 interface MergeProps {
   texts: [string, string];
