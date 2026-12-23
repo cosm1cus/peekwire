@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
+    ffi::OsStr,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::mpsc::Receiver,
@@ -125,15 +126,17 @@ pub fn running_programs() -> Vec<Program> {
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
     let online = online_processes();
-    let windows = env::var_os("SystemRoot").map(PathBuf::from);
+    // Such as `c:\windows\`. Windows itself writes it in different ways.
+    let lower = |path: &OsStr| path.to_string_lossy().to_lowercase();
+    let windows = env::var_os("SystemRoot").map(|dir| lower(&dir) + "\\");
     let me = env::current_exe().ok();
     let mut programs: BTreeMap<String, Program> = BTreeMap::new();
     for (pid, process) in system.processes() {
         // Others belong to the system or to another user.
         let Some(path) = process.exe() else { continue };
-        if windows.as_deref().is_some_and(|dir| path.starts_with(dir))
-            || me.as_deref() == Some(path)
-        {
+        let path_text = lower(path.as_os_str());
+        let is_system = |dir: &str| path_text.starts_with(dir);
+        if windows.as_deref().is_some_and(is_system) || me.as_deref() == Some(path) {
             continue;
         }
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
@@ -240,5 +243,6 @@ mod tests {
         let me = env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
         assert!(!names.contains(&me));
+        assert!(!names.contains("explorer.exe") && !names.contains("svchost.exe"));
     }
 }
