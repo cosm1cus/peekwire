@@ -5,11 +5,11 @@ use std::{
 
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose,
+    Issuer, KeyPair, KeyUsagePurpose, PublicKeyData,
 };
 use rustls::{
     crypto::aws_lc_rs::sign::any_supported_type,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, pem::PemObject},
     sign::CertifiedKey,
 };
 use time::{Duration, OffsetDateTime};
@@ -34,6 +34,7 @@ pub enum CaError {
 pub struct CertAuthority {
     issuer: Issuer<'static, KeyPair>,
     cert_pem: String,
+    cert_der: CertificateDer<'static>,
     leaf_key: KeyPair,
     leaves: Mutex<HashMap<String, Arc<CertifiedKey>>>,
 }
@@ -67,8 +68,11 @@ impl CertAuthority {
     }
 
     fn build(issuer: Issuer<'static, KeyPair>, cert_pem: String) -> Result<Self, CaError> {
+        let cert_der = CertificateDer::from_pem_slice(cert_pem.as_bytes())
+            .map_err(|_| rcgen::Error::CouldNotParseCertificate)?;
         Ok(Self {
             issuer,
+            cert_der,
             cert_pem,
             leaf_key: KeyPair::generate()?,
             leaves: Mutex::default(),
@@ -82,6 +86,14 @@ impl CertAuthority {
     /// The private key. Whoever holds it can impersonate any site to this machine.
     pub fn key_pem(&self) -> String {
         self.issuer.key().serialize_pem()
+    }
+
+    /// The SHA-256 hash of the public key, by which browsers can be told to
+    /// accept this certificate.
+    pub fn key_hash(&self) -> [u8; 32] {
+        let key = self.issuer.key().subject_public_key_info();
+        let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &key);
+        hash.as_ref().try_into().expect("32 bytes")
     }
 
     pub(crate) fn leaf_for(&self, host: &str) -> Result<Arc<CertifiedKey>, CaError> {
@@ -121,7 +133,8 @@ impl CertAuthority {
         let cert = params.signed_by(&self.leaf_key, &self.issuer)?;
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(self.leaf_key.serialize_der()));
         Ok(CertifiedKey::new(
-            vec![cert.der().clone()],
+            // Not needed to trust it, but some browsers look for the root here.
+            vec![cert.der().clone(), self.cert_der.clone()],
             any_supported_type(&key)?,
         ))
     }

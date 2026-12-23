@@ -100,7 +100,7 @@ pub fn read_certificate(path: &Path, password: &str) -> Result<String, Certifica
     Ok(pem)
 }
 
-fn to_pem(kind: &str, der: &[u8]) -> String {
+pub(crate) fn to_pem(kind: &str, der: &[u8]) -> String {
     use base64::{Engine, prelude::BASE64_STANDARD};
     let text = BASE64_STANDARD.encode(der);
     let mut pem = format!("-----BEGIN {kind}-----\n");
