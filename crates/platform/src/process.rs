@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
     ffi::OsStr,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::mpsc::Receiver,
     thread,
@@ -46,6 +46,17 @@ pub fn name_clients<T>(
     }
 }
 
+/// An IPv4 address that a socket for both kinds writes as one of IPv6. Linux has
+/// `::ffff:1.2.3.4` for it, and macOS `::1.2.3.4`.
+fn plain(address: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = address else {
+        return address;
+    };
+    // `::` and `::1` look like that, too.
+    let v4 = v6.to_ipv4().filter(|v4| v4.octets()[0] != 0);
+    v4.map_or(address, IpAddr::V4)
+}
+
 /// Find the local processes that own the client ends of these connections to
 /// `proxy`. Connections from other devices, or already closed, are left out.
 fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr, Process> {
@@ -63,9 +74,9 @@ fn find_clients(clients: &[SocketAddr], proxy: SocketAddr) -> HashMap<SocketAddr
         if tcp.remote_port != proxy.port() {
             continue;
         }
-        let local = tcp.local_addr.to_canonical();
+        let local = plain(tcp.local_addr);
         let is_local =
-            |addr: &&SocketAddr| addr.port() == tcp.local_port && addr.ip().to_canonical() == local;
+            |addr: &&SocketAddr| addr.port() == tcp.local_port && plain(addr.ip()) == local;
         // Of processes sharing a socket, the first is the one that made it.
         if let Some(client) = clients.iter().find(is_local)
             && let Some(pid) = socket.associated_pids.iter().min()
@@ -335,6 +346,21 @@ mod tests {
             named.push((id, process));
         });
         assert_eq!(named, [(7, process.clone())]);
+    }
+
+    #[test]
+    fn addresses_of_sockets_for_both_kinds() {
+        for (address, expected) in [
+            ("::ffff:127.0.0.1", "127.0.0.1"),
+            ("::192.168.0.7", "192.168.0.7"),
+            ("10.0.0.1", "10.0.0.1"),
+            ("::1", "::1"),
+            ("::", "::"),
+            ("fe80::7f00:1", "fe80::7f00:1"),
+        ] {
+            let address: IpAddr = address.parse().unwrap();
+            assert_eq!(plain(address).to_string(), expected);
+        }
     }
 
     /// Windows only allows this for sockets that were prepared for it.
