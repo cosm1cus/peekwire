@@ -67,10 +67,12 @@ others.
    Play keep their certificates to themselves.
 3. In PeekWire, choose **Start, Android emulator** and press **Start** beside the device.
 
-Then **Install an app** takes its `.apk` file, or all of them if it has several. The certificate
-is only in the memory of the device, so a cold boot removes it, and the proxy is turned off when
-PeekWire is closed. Apps that accept only their own certificate, such as those of many banks,
-do not work, and apps that ignore the proxy are not seen.
+Then **Install an app** takes its `.apk` file, all of them if it has several, or an archive of them
+(`.apks`, `.xapk`, `.apkm`). The certificate is only in the memory of the device, so a cold boot
+removes it, and the proxy is turned off when PeekWire is closed.
+
+Some apps do not work: those that accept only their own certificate, such as those of many banks,
+and those that open only if Google Play installed them. Apps that ignore the proxy are not seen.
 
 ## Phones
 

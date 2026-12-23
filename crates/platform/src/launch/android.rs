@@ -4,7 +4,7 @@
 use std::{
     env,
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -21,6 +21,7 @@ use crate::PlatformError;
 /// everyone's PeekWire.
 const CERT_FILE: &str = "d633cd87.0";
 const SCRIPT: &str = include_str!("android-trust.sh");
+const LIBS_SCRIPT: &str = include_str!("android-libs.sh");
 /// How an emulator reaches this computer.
 const HOST: &str = "10.0.2.2";
 const TEMP: &str = "/data/local/tmp";
@@ -170,8 +171,11 @@ impl Android {
             .map(drop)
     }
 
-    /// Install an app. Several files are the parts of one app.
+    /// Install an app. Several files are the parts of one app, and so are those
+    /// inside an archive (`.apks`, `.xapk`, `.apkm`).
     pub fn install(&self, serial: &str, files: &[PathBuf]) -> Result<(), PlatformError> {
+        let dir = tempfile::tempdir()?;
+        let files = &unpack(files, dir.path())?;
         let mut command = self.command(&self.adb());
         let how = if files.len() > 1 {
             "install-multiple"
@@ -179,7 +183,14 @@ impl Android {
             "install"
         };
         command.args(["-s", serial, how, "-r"]).args(files);
-        finish("adb", &mut command, INSTALL).map(drop)
+        finish("adb", &mut command, INSTALL)?;
+
+        let script = dir.path().join("peekwire-libs.sh");
+        let to = format!("{TEMP}/peekwire-libs.sh");
+        fs::write(&script, LIBS_SCRIPT.replace('\r', ""))?;
+        self.on(serial, &["push", &script.to_string_lossy(), &to], QUICK)?;
+        self.on(serial, &["shell", &format!("sh {to}")], INSTALL)
+            .map(drop)
     }
 
     fn boot(&self, name: &str, log: &Path) -> Result<String, PlatformError> {
@@ -279,6 +290,42 @@ impl Android {
     }
 }
 
+/// The `.apk` files among these and inside the archives among these.
+fn unpack(files: &[PathBuf], dir: &Path) -> Result<Vec<PathBuf>, PlatformError> {
+    let is = |name: &str, kind: &str| name.to_ascii_lowercase().ends_with(kind);
+    let mut found = Vec::new();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if is(&name, ".apk") {
+            found.push(file.clone());
+            continue;
+        }
+        let failed = |error: zip::result::ZipError| refused(&name, error);
+        let mut archive = zip::ZipArchive::new(File::open(file)?).map_err(failed)?;
+        let before = found.len();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(failed)?;
+            let path = entry.name().map_err(failed)?.into_owned();
+            if is(&path, ".obb") {
+                return Err(refused(
+                    &name,
+                    "it has more data in .obb files, which PeekWire cannot install yet",
+                ));
+            }
+            // The parts lie at the top. Their names are not to be trusted.
+            if is(&path, ".apk") && !path.contains(['/', '\\']) {
+                let to = dir.join(format!("{}.apk", found.len()));
+                io::copy(&mut entry, &mut File::create(&to)?)?;
+                found.push(to);
+            }
+        }
+        if found.len() == before {
+            return Err(refused(&name, "there are no .apk files in it"));
+        }
+    }
+    Ok(found)
+}
+
 /// Whether it ended in time. Otherwise it is ended.
 fn wait(child: &mut Child, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
@@ -342,6 +389,43 @@ mod tests {
             fs::write(program, "").unwrap();
         }
         assert!(here(Android::find(Some(dir.path()))));
+    }
+
+    #[test]
+    fn an_archive_gives_the_parts_of_the_app() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = |name: &str, entries: &[&str]| {
+            let path = dir.path().join(name);
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            for entry in entries {
+                zip.start_file(*entry, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(entry.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let single = dir.path().join("Single.APK");
+        let names = ["info.json", "base.apk", "../up.apk", "split_config.uk.apk"];
+        let files = [single.clone(), archive("app.apks", &names)];
+        let found = unpack(&files, &out).unwrap();
+        assert_eq!(found[0], single);
+        let texts = found[1..].iter().map(|file| {
+            assert_eq!(file.parent(), Some(out.as_path()));
+            fs::read_to_string(file).unwrap()
+        });
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            ["base.apk", "split_config.uk.apk"]
+        );
+
+        let error = |file| unpack(&[file], &out).unwrap_err().to_string();
+        assert!(error(archive("no.apks", &["info.json"])).contains("no .apk files"));
+        let game = archive("game.xapk", &["a.apk", "Android/obb/a/main.obb"]);
+        assert!(error(game).contains(".obb"));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Android emulator: PeekWire starts it, adds its certificate to those of the system and sets the
-  proxy, so you see the traffic of apps made by others. Also installs `.apk` files.
+  proxy, so you see the traffic of apps made by others. Also installs `.apk`
+  files and archives of them (`.apks`, `.xapk`, `.apkm`).
 
 ## 0.4.0 (2026-12-23)
 

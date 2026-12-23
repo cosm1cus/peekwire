@@ -110,9 +110,10 @@ export function AndroidDialog({ backend, onClose }: Props) {
       {note && <p role="status">{note}</p>}
       {android?.sdk && (
         <p className="hint">
-          Apps are installed from <code>.apk</code> files. If an app has several, choose all of them
-          at once. Apps that accept only their own certificate, such as those of many banks, do not
-          work: leave their hosts encrypted.
+          Apps are installed from <code>.apk</code> files, or from an archive of them such as{" "}
+          <code>.apks</code>. If an app has several files, choose all of them at once. Some apps do
+          not work: those that accept only their own certificate, such as those of many banks, and
+          those that open only if Google Play installed them.
         </p>
       )}
       <footer>
