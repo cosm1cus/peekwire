@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -46,6 +46,8 @@ pub struct Rejections {
 struct State {
     enabled: bool,
     clients: BTreeMap<u64, String>,
+    /// Clients whose name did not come in time. Nobody waits for it again.
+    nameless: BTreeSet<u64>,
     counts: HashMap<Rejection, u32>,
     /// In the order they were found.
     found: Vec<Rejection>,
@@ -98,7 +100,22 @@ impl Rejections {
         let Some(only) = self.only() else {
             return false;
         };
-        self.app(client, LONG_NAME_WAIT).await.as_ref() != Some(&only)
+        // Asked for every request, not only for every connection.
+        let is_nameless = client.is_some_and(|client| self.lock().nameless.contains(&client.0));
+        let wait = if is_nameless {
+            Duration::ZERO
+        } else {
+            LONG_NAME_WAIT
+        };
+        let app = self.app(client, wait).await;
+        if let (Some(client), None) = (client, &app) {
+            let mut state = self.lock();
+            state.nameless.insert(client.0);
+            if state.nameless.len() > MAX_CLIENTS {
+                state.nameless.pop_first();
+            }
+        }
+        app.as_ref() != Some(&only)
     }
 
     /// Name the application behind a connection.
@@ -226,6 +243,20 @@ fn weight(error: &io::Error) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn nobody_waits_twice_for_a_name() {
+        let rejections = Rejections::default();
+        let client = Some(ClientId(1));
+        assert!(!rejections.leaves_out(client).await);
+        rejections.set_only(Some("a".to_owned()));
+        assert!(rejections.leaves_out(client).await);
+        let again = timeout(LONG_NAME_WAIT / 2, rejections.leaves_out(client));
+        assert!(again.await.unwrap());
+        // It counts even if it comes late.
+        rejections.name_client(ClientId(1), "a".to_owned());
+        assert!(!rejections.leaves_out(client).await);
+    }
 
     fn refusal() -> io::Error {
         io::Error::other(rustls::Error::AlertReceived(AlertDescription::UnknownCA))

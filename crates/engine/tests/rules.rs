@@ -831,3 +831,37 @@ async fn streams_and_huge_bodies_are_not_held_back() {
     assert!(reply.body.ends_with(&content));
     assert!(notes(&proxy)[0].contains("too large"));
 }
+
+#[tokio::test]
+async fn plain_requests_of_other_apps_are_left_alone() {
+    let origin = plain_origin("a").await;
+    let proxy = TestProxy::start(vec![]).await;
+    use_rules(
+        &proxy,
+        json!([
+            { "kind": "mapLocal", "match": { "url": "a.invalid" }, "status": 418, "body": { "text": "" } },
+            { "kind": "dns", "match": { "url": "a.invalid" }, "address": "127.0.0.1" },
+        ]),
+    );
+    let url = format!("http://a.invalid:{}/x?y", origin.port());
+    proxy.rejections.set_only(Some("Music".to_owned()));
+    let reply = ask_plain(&proxy, &url).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let recorded = |event: &Event| !matches!(event, Event::ClientConnected { .. });
+    assert!(!proxy.events().iter().any(recorded), "{:?}", proxy.events());
+
+    let own = peekwire_engine::OutgoingRequest {
+        method: "GET".into(),
+        url: url.clone(),
+        headers: vec![],
+        body: Bytes::new(),
+        http1_only: true,
+    };
+    let sending = proxy.handle.sender().prepare(own).unwrap();
+    sending.run().await.unwrap();
+    assert_eq!(applied(&proxy), ["DNS", "Map Local"]);
+
+    proxy.rejections.set_only(None);
+    let reply = ask_plain(&proxy, &url).await;
+    assert!(reply.starts_with("HTTP/1.1 418"), "{reply}");
+}

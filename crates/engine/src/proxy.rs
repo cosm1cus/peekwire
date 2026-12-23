@@ -193,6 +193,7 @@ pub async fn start(
         recorder: recorder.clone(),
         rules: config.rules.clone(),
         outside: None,
+        rejections: None,
     };
     // For everything that arrives without a server connection of its own.
     let answer = (
@@ -244,7 +245,7 @@ pub async fn start(
     let connect = OpenTunnel {
         connector,
         bypass: config.bypass,
-        rejections: config.rejections,
+        rejections: config.rejections.clone(),
         devices: config.devices.clone(),
         alone: Arc::new(
             ConsumeErrLayer::trace_as_debug()
@@ -274,7 +275,10 @@ pub async fn start(
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
             MapResponseBodyLayer::new_boxed_streaming_body(),
             pages(false),
-            capture,
+            CaptureLayer {
+                rejections: Some(config.rejections.clone()),
+                ..capture
+            },
             RemoveRequestHeaderLayer::hop_by_hop(),
             RemoveResponseHeaderLayer::hop_by_hop(),
         )

@@ -25,7 +25,9 @@ use crate::{
     change::{Exchange, Next, headers},
     connect::{Route, ServerSide, ServerSlot, client},
     event::{Direction, Event, FlowId, Opened, Payload, Recorder},
+    rejection::Rejections,
     rules::Rules,
+    send::Own,
     tap::Tap,
 };
 
@@ -70,6 +72,21 @@ pub(crate) struct CaptureLayer {
     /// For requests that rules send elsewhere. `None` if the inner service
     /// goes anywhere by itself.
     pub(crate) outside: Option<Outside>,
+    /// For requests outside of tunnels, where nothing else asks whether the
+    /// user chose to look only into another application.
+    pub(crate) rejections: Option<Arc<Rejections>>,
+}
+
+impl CaptureLayer {
+    async fn leaves_out(&self, req: &Request) -> bool {
+        let extensions = req.extensions();
+        match &self.rejections {
+            Some(rejections) if extensions.get_ref::<Own>().is_none() => {
+                rejections.leaves_out(client(extensions)).await
+            }
+            _ => false,
+        }
+    }
 }
 
 impl<S> Layer<S> for CaptureLayer {
@@ -98,6 +115,10 @@ where
     type Error = S::Error;
 
     async fn serve(&self, req: Request) -> Result<Response, S::Error> {
+        if self.shared.leaves_out(&req).await {
+            let url = absolute_uri(&req);
+            return self.inner.serve(address(req, &url, &url)).await;
+        }
         let recorder = &self.shared.recorder;
         let id = FlowId::next();
         tag_upgrade(req.extensions(), id);
