@@ -132,6 +132,8 @@ More: [what an assistant can do, and what needs your permission](docs/ai.md).
   connections alone, so that they keep working.
 - Read HTTP/3. Browsers and most apps use HTTP/2 instead when they go through a proxy.
 - See running programs that ignore a proxy on macOS and Linux.
+- Look like your browser to a server: the TLS handshake is that of PeekWire. Sites with strict
+  protection against bots may refuse it.
 
 ## Privacy
 
