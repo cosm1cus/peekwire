@@ -185,8 +185,8 @@ export function demo(params: URLSearchParams): Backend {
   const info = (bytes: number): BodyInfo =>
     ({ size: bytes, kept: bytes, partial: false, state: "complete", evicted: false });
   const capture: Capture = {
-    on: false, problem: null, chosen: empty ? [] : ["Game.exe", "Discord.exe"],
-    running: ["chrome", "Discord", "Spotify", "Telegram", "Code", "explorer++", "OneDrive"].map((name, i) => ({
+    on: false, problem: null, chosen: empty ? [] : ["Game.exe", "Launcher.exe"],
+    running: ["Launcher", "chrome", "Chat", "Music", "Code", "explorer++", "Updater"].map((name, i) => ({
       name: `${name}.exe`, online: i < 4,
     })),
   };

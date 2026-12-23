@@ -1,8 +1,7 @@
 name: CI
 
 # Lint and test on Windows, macOS and Linux.
-# While the repository is private this runs only when started by hand (Actions → CI → Run workflow),
-# so it doesn't use up private Actions minutes; once the repository is public it runs on every push.
+# Everything runs on computers of GitHub: code of a pull request never reaches anybody's own computer.
 on:
   push:
     branches: [main]
@@ -30,6 +29,11 @@ on:
 
 permissions:
   contents: read
+
+# A new push to a pull request makes the run before it useless.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -65,7 +69,7 @@ jobs:
           [ "$failed" = 0 ]
 
   check:
-    if: github.event_name == 'workflow_dispatch' && !inputs.installers && inputs.test == '' || github.event_name != 'workflow_dispatch' && !github.event.repository.private
+    if: github.event_name == 'workflow_dispatch' && !inputs.installers && inputs.test == '' || github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -158,7 +162,7 @@ jobs:
   system:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.os == 'all' && !inputs.installers && inputs.test == ''
-      || github.event_name != 'workflow_dispatch' && !github.event.repository.private
+      || github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

@@ -2,7 +2,6 @@ name: Release
 
 # A version tag builds the installers and puts them in a draft release.
 # A person reads it and publishes it.
-# While the repository is private, build them with scripts/installers.mjs instead.
 on:
   push:
     tags: ["v*"]
@@ -12,7 +11,6 @@ permissions:
 
 jobs:
   installers:
-    if: ${{ !github.event.repository.private }}
     uses: ./.github/workflows/installers.yml
 
   draft:
