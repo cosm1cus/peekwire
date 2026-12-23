@@ -326,6 +326,33 @@ fn files_of_other_programs_are_read() {
 }
 
 #[test]
+fn content_that_a_har_file_leaves_out_is_missing() {
+    let har = r#"{"log":{"entries":[
+        {"request":{"method":"POST","url":"https://a.b/","bodySize":5000}},
+        {"request":{"method":"POST","url":"https://a.b/","bodySize":5000,
+           "postData":{"mimeType":"image/png"}}},
+        {"request":{"method":"GET","url":"https://a.b/","bodySize":0},
+         "response":{"status":304,"bodySize":0,"_transferSize":90,"content":{"size":0}}},
+        {"request":{"method":"GET","url":"https://a.b/","bodySize":-1},
+         "response":{"status":200,"bodySize":20,"content":{"size":0,"text":""}}}
+    ]}}"#;
+    let mut flows = Vec::new();
+    read_har(har.as_bytes(), |flow| flows.push(flow)).unwrap();
+    let partial: Vec<_> = flows
+        .iter()
+        .map(|flow| flow.request_body.is_partial())
+        .collect();
+    assert_eq!(partial, [true, true, false, false]);
+    assert!(peekwire_store::curl(&flows[0], peekwire_store::Shell::Posix).is_err());
+    assert!(
+        flows
+            .iter()
+            .skip(2)
+            .all(|flow| !flow.response_body.is_partial())
+    );
+}
+
+#[test]
 fn nothing_secret_is_left_after_hiding() {
     let mut flows = flows(&traffic());
     for flow in &mut flows {

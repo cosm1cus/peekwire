@@ -667,7 +667,12 @@ impl Side {
         let content_size = size(text.size);
         let encoded = text.encoded;
         let data = text.into_data();
-        let missing = missing || content_size.is_some_and(|size| size > data.len() as u64);
+        // Some programs give the size of a request body but leave the content out.
+        let left_out = content_size.is_none()
+            && data.is_empty()
+            && self.body_size.is_some_and(|size| size > 0.0);
+        let missing =
+            missing || left_out || content_size.is_some_and(|size| size > data.len() as u64);
         let body = Body {
             size: wire.or(content_size).unwrap_or(0).max(if missing {
                 1
