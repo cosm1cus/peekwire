@@ -80,8 +80,12 @@ async function checkHere() {
   const jobs = process.env.CARGO_BUILD_JOBS ?? String(Math.max(2, availableParallelism() >> 1));
   const env = { CARGO_BUILD_JOBS: jobs, CARGO_TERM_COLOR: "never" };
   const npm = "npm --prefix apps/desktop";
-  if (!existsSync(join(root, "apps/desktop/node_modules/.package-lock.json"))) {
+  const wanted = readFileSync(join(root, "apps/desktop/package-lock.json"));
+  // What was installed last, by this script.
+  const installed = join(root, "apps/desktop/node_modules/.peekwire-lock.json");
+  if (!existsSync(installed) || !readFileSync(installed).equals(wanted)) {
     if (!(await step("install", `${npm} ci`))) return;
+    writeFileSync(installed, wanted);
   }
   // The app embeds the built window, so without it nothing else makes sense.
   if (!(await step("window", `${npm} run build`))) return;
